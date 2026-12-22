@@ -1,0 +1,6 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+body,html {margin:0;overscroll-behavior:none;touch-action:manipulation;background-color:#09090b;color:#f4f4f5;-webkit-tap-highlight-color:transparent}
+.no-scrollbar::-webkit-scrollbar { display:none }
+.no-scrollbar { scrollbar-width:none }

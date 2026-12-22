@@ -1,9 +1,11 @@
 # Note
 
-Public repository for V Capture Live 0.8.6 source.
+V Capture Live 0.8.6 のソース一式と APK を収録しています。
 
-This repo was created to host the source provided in the session.
-Full original zip contains additional large assets (MP4 files, large JS bundles, native components, etc.).
-Main text sources (Java, XML, README) can be added further if requested.
+- ソースはリポジトリ直下（`app/`、`studio-build/`、`tests/`、`build.sh` など）
+- インストール用 APK: [`apk/VCapture-v0.8.6.apk`](apk/VCapture-v0.8.6.apk)
+- 使い方は [README.md](README.md)
 
-Uploaded 2026-12-22 via connected GitHub tools.
+署名鍵（`*.jks` / `*.p12`）とパスワードは含めていません。`signing.sha256` は証明書のハッシュのみです。
+
+Uploaded 2026-12-22.

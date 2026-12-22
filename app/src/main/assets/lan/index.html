@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wi-Fi テスト • V Capture Live</title>
+<style>
+*{box-sizing:border-box}body{background:#0c1018;color:#eff4ff;font:16px/1.6 system-ui,sans-serif;margin:auto;padding:14px;max-width:730px}
+header,section{display:flex;align-items:center;justify-content:space-between;gap:10px}header{padding:3px 0 14px;font-weight:700}span{color:#79ebd1;font-size:13px}
+video{background:#030508;width:100%;height:min(39vh,68vw);border-radius:14px;display:block}
+section{margin:12px 0;font-size:14px}button{background:#80ecd1;border:none;color:#092524;min-width:7em;border-radius:24px;font:inherit;font-weight:bold;padding:11px}button:disabled{opacity:.5}
+article{background:#161e2d;border-radius:15px;margin-top:10px;padding:14px 16px}h2{font-size:13px;color:#8ae9d6;letter-spacing:.06em;margin:0 0 5px}
+output{white-space:pre-line;display:block;font-variant-numeric:tabular-nums}p,details{font-size:13px;color:#b6c2d5;line-height:1.65;margin:8px 0 0}
+details{padding:10px}summary{cursor:pointer;color:#fff}#msg{color:#ffe2a8}
+</style>
+<header>V Capture Live <span>Wi-Fi テスト</span></header>
+<video controls playsinline preload="none"></video>
+<section><div id="msg">テスト映像を準備中…</div><button disabled>再生する</button></section>
+<article><h2>配信スマホ　／　生成のペース</h2><output id="stats">計測中</output>
+<p>入力更新は新しく届いた絵の数です。静止画や低 fps の素材でも少なくなります。AAC は音声データの生成量で、音量は再生して確認してください。</p></article>
+<article><h2>このスマホ　／　再生状況</h2><output id="play">再生開始後に計測します</output>
+<p>確認映像は数秒遅れます。配信側の生成が安定していて再生待ちが続く場合は、Wi-Fi の混雑やこの端末の再生負荷を確認してください。</p></article>
+<details><summary>結果の読み方</summary>
+<p>動きと音がある本番素材で試しましょう。出力 fps または AAC 生成量が目標の90%未満、映像の間隔が250ミリ秒と3コマ分の両方を超える、音声の間隔が300ミリ秒を超える、いずれかに当てはまると「遅れ」と表示します。出力が安定しても入力更新が少なければ、作品側の描画や元動画も確認してください。素材を切り替えると直近10秒の計測をやり直します。遅れの判定回数はテスト全体の累計です。</p>
+<p>判定は配信側の現在値です。再生待ちは初回とシーク中を除く目安です。インターネットの上り速度や配信サイトとの接続はテストしません。</p></details>
+<script src="hls.js"></script>
+<script>
+const $=q=>document.querySelector(q),v=$('video'),btn=$('button'),msg=$('#msg');
+let h,started=false,waiting=false,stalls=0,connected=false,active=false,failed=false;
+function error(){
+ if(!active)return;
+ active=false;failed=true;msg.textContent='再生できませんでした。もう一度お試しください';
+ btn.disabled=!connected;btn.textContent='再試行';
+ if(h)h.destroy();h=null;
+}
+btn.onclick=()=>{
+ if(active)return;
+ active=true;failed=false;btn.disabled=true;msg.textContent='読み込み中…';
+ if(v.canPlayType('application/vnd.apple.mpegurl') && /iPad|iPhone|Macintosh/.test(navigator.userAgent))v.src='live.m3u8';
+ else if(window.Hls && Hls.isSupported()){
+   h=new Hls({enableWorker:false,liveSyncDurationCount:2,maxBufferLength:12});
+   h.on(Hls.Events.ERROR,(_,e)=>{if(e.fatal)error()});
+   h.loadSource('live.m3u8');h.attachMedia(v);
+ }else if(v.canPlayType('application/vnd.apple.mpegurl'))v.src='live.m3u8';
+ else {msg.textContent='別のブラウザで開いてください';return}
+ v.play().catch(e=>{if(e.name==='NotAllowedError')msg.textContent='動画の ▶ を押してください';else error()});
+};
+v.onplaying=()=>{started=true;waiting=false;if(connected)msg.textContent='テスト再生中';btn.hidden=true};
+v.onerror=()=>{btn.hidden=false;error()};
+v.onwaiting=()=>{if(started&&!waiting&&!v.paused&&!v.seeking){stalls++;waiting=true}};
+async function poll(){
+ const c=new AbortController(),timer=setTimeout(()=>c.abort(),3000);
+ try{
+  const r=await fetch('status',{cache:'no-store',signal:c.signal});if(!r.ok)throw Error();
+  const [count,...lines]=(await r.text()).split('\n');connected=true;
+  $('#stats').textContent=lines.join('\n');
+  if(!active){btn.hidden=false;btn.disabled=Number(count)<2;if(!failed)msg.textContent=btn.disabled?'映像を準備中… '+count+' / 2':'準備完了・音量にご注意ください'}
+  else if(started)msg.textContent=v.paused?'一時停止中':waiting?'再生待ち…':'テスト再生中';
+ }catch(e){connected=false;msg.textContent='テスト終了または接続切れ（表示は最終値）';btn.disabled=true}
+ finally{clearTimeout(timer);setTimeout(poll,1000)}
+}
+setInterval(()=>{
+ if(!started)return;
+ let seconds=0;for(let i=0;i<v.buffered.length;i++)if(v.buffered.start(i)<=v.currentTime+.05)seconds=Math.max(seconds,v.buffered.end(i)-v.currentTime);
+ $('#play').textContent='再生待ち '+stalls+' 回　受信済み '+seconds.toFixed(1)+' 秒分';
+},400);poll();
+</script></html>

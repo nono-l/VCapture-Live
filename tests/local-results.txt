@@ -1,0 +1,12 @@
+Mixer passed
+320 x 180 60 frames 2000000 us delay=66667
+Finished 3984000
+rtmp {'programs': [], 'stream_groups': [], 'streams': [{'codec_name': 'h264', 'start_time': '0.067000', 'nb_read_packets': '120'}, {'codec_name': 'aac', 'start_time': '0.066000', 'nb_read_packets': '188'}], 'format': {'duration': '4.077000'}}
+Mixer passed
+320 x 180 60 frames 2000000 us delay=66667
+Finished 3984000
+rtmps {'programs': [], 'stream_groups': [], 'streams': [{'codec_name': 'h264', 'start_time': '0.067000', 'nb_read_packets': '120'}, {'codec_name': 'aac', 'start_time': '0.066000', 'nb_read_packets': '188'}], 'format': {'duration': '4.077000'}}
+Mixer passed
+320 x 180 60 frames 2000000 us delay=66667
+Finished 1045333
+stop {'programs': [], 'stream_groups': [], 'streams': [{'codec_name': 'h264', 'start_time': '0.067000', 'nb_read_packets': '32'}, {'codec_name': 'aac', 'start_time': '0.066000', 'nb_read_packets': '50'}], 'format': {'duration': '1.199000'}}

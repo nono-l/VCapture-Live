@@ -1,0 +1,8 @@
+This build uses com.herohan:UVCAndroid:1.0.13 (hansy) under Apache 2.0.
+https://github.com/shiyinghan/UVCAndroid
+https://repo.maven.apache.org/maven2/com/herohan/UVCAndroid/1.0.13/
+Includes UVCCamera and libcommon. Copyright (c) 2014-2018 saki t_saki@serenegiant.com, Apache 2.0.
+Native libraries are from the unmodified AAR. libusb (LGPL 2.1 or later), libuvc (BSD),
+libjpeg-turbo, libyuv and RapidJSON have separate upstream licenses. See accompanying notices.
+This software is based in part on the work of the Independent JPEG Group.
+Native source tree: https://github.com/shiyinghan/UVCAndroid/tree/d9c680c78e240ace7e2c7edfd53a2fd41a83e88a/libuvccamera/src/main/jni
