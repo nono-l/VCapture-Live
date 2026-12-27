@@ -1,5 +1,11 @@
-import { extractZipEntryBytes, crc32, createCrc32Counter } from './zipEntries.js?ver=8.1.1';
-import { bakeMidiSong, midiBakeKey } from './midiMain.js?ver=8.1.1';
+import { extractZipEntryBytes, crc32, createCrc32Counter } from './zipEntries.js?ver=8.2.0';
+import { registerCanvasSource } from './canvasGuard.js?ver=8.2.0';
+import {
+  normalizeEffectSets,
+  normalizeEffectSetName,
+  resolveEffectSet,
+} from './effectSets.js?ver=8.2.0';
+import { bakeMidiSong, midiBakeKey, setMidiBakeEventSink } from './midiMain.js?ver=8.2.0';
 import {
   createMainSegment,
   getMainSegments,
@@ -11,7 +17,7 @@ import {
   estimateWholeTrackPcmBytes,
   WHOLE_TRACK_PLAYBACK_MAX_PCM_BYTES,
   MAIN_SEGMENT_TARGET_SEC,
-} from './mainSegments.js?ver=8.1.1';
+} from './mainSegments.js?ver=8.2.0';
 
 export function quantizeTime(time, bpm, offset, enabled) {
   if (!enabled || bpm <= 0) return Math.max(0, time);
@@ -451,7 +457,544 @@ function wrapTokensByMaxWidth(ctx, tokens, safeSize, fontFamily, extraSpacing, m
   return lines.length > 0 ? lines : [tokens];
 }
 
-export function measureStyledTextBounds(ctx, textStyle) {
+
+// ---------------------------------------------------------------------------
+// v8.1.7: 計算テキストエフェクト（weightBoost / fillPattern / 二重縁取り /
+// letterSpacing）。フォントを同梱せず、グリフのアルファマスクから符号付き
+// 距離場（SDF）を作り、その閾値をずらして字を太らせる。プレビュー・書き出し・
+// 並列ワーカーはすべて renderStyledTextToContext 経由なので、ここ1か所で
+// 同じ絵になる。スプライトは文字・サイズ・色・効果パラメータでキャッシュし、
+// 再生/書き出し中のフレーム毎コストは drawImage 1回に固定する。
+// ---------------------------------------------------------------------------
+
+export const TEXT_WEIGHT_BOOST_MAX = 100;
+export const TEXT_STROKE_WIDTH_MAX = 48;
+export const TEXT_OUTLINE2_WIDTH_MAX = 48;
+export const TEXT_FILL_PATTERN_SCALE_DEFAULT = 8;
+export const TEXT_FILL_PATTERN_SCALE_MIN = 3;
+export const TEXT_FILL_PATTERN_SCALE_MAX = 40;
+export const TEXT_LETTER_SPACING_MIN = -20;
+export const TEXT_LETTER_SPACING_MAX = 60;
+export const TEXT_OUTLINE2_COLOR_DEFAULT = '#ffffff';
+
+const roundTextEffectNumber = (v) => Math.round(Number(v) * 10000) / 10000;
+
+export function clampTextLetterSpacing(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return roundTextEffectNumber(
+    Math.max(TEXT_LETTER_SPACING_MIN, Math.min(TEXT_LETTER_SPACING_MAX, n))
+  );
+}
+
+function isTextEffectColor(value) {
+  const raw = String(value || '');
+  return /^#[0-9a-fA-F]{6}$/.test(raw) || /^rgba?\(\s*[0-9.,%\s]+\)$/.test(raw);
+}
+
+/**
+ * v8.1.7 の計算エフェクト項目だけを正規化する。
+ * - weightBoost 0 / fillPattern "none" / outline2Width 0 は項目ごと落とす
+ *   （未使用プロジェクトの保存バイトを v8.1.6 と一致させるため）。
+ * - letterSpacing / strokeWidth は v8.1.6 以前から存在する項目なので、
+ *   既に項目がある場合は 0 でも残し（バイト互換）、範囲だけクランプする。
+ *   項目が無ければ追加しない。null を渡すと項目を消す。
+ * - fillPattern:"halftone" で fillPatternScale が無ければ既定 8 を補い、
+ *   outline2Width>0 で outline2Color が無ければ既定 #ffffff を補う。
+ * 関係する項目が1つも無ければ元のオブジェクトをそのまま返す。
+ */
+export function normalizeComputedTextStyle(textStyle, { hasEffectSet = false } = {}) {
+  if (!textStyle || typeof textStyle !== 'object') return textStyle;
+  const keys = [
+    'effectSet',
+    'weightBoost',
+    'fillPattern',
+    'fillPatternScale',
+    'outline2Width',
+    'outline2Color',
+    'letterSpacing',
+    'strokeWidth',
+    ...(hasEffectSet ? ['shadowOffsetX', 'shadowOffsetY', 'shadowColor'] : []),
+  ];
+  if (!keys.some((k) => k in textStyle)) return textStyle;
+  const next = { ...textStyle };
+
+  // v8.1.7: effectSet はクリップ直下の属性で、textStyle には置かない。
+  // 計算エフェクトのフラット項目も保存形の利用者向け項目ではないため落とす。
+  // セットが付いている間は、字間・縁取り・ハードシャドウもセット側が正なので
+  // textStyle 側の旧項目を落とす（描画時にセットから展開される）。
+  delete next.effectSet;
+  delete next.weightBoost;
+  delete next.fillPattern;
+  delete next.fillPatternScale;
+  delete next.outline2Width;
+  delete next.outline2Color;
+  if (hasEffectSet) {
+    delete next.letterSpacing;
+    delete next.strokeWidth;
+    delete next.shadowOffsetX;
+    delete next.shadowOffsetY;
+    delete next.shadowColor;
+    return next;
+  }
+
+  // letterSpacing / strokeWidth は v8.1.6 以前から存在する項目なので、
+  // 既に項目がある場合は 0 でも残し（バイト互換）、範囲だけクランプする。
+  // 項目が無ければ追加しない。null を渡すと項目を消す。
+  if ('letterSpacing' in next) {
+    if (next.letterSpacing === null || next.letterSpacing === undefined) {
+      delete next.letterSpacing;
+    } else {
+      next.letterSpacing = clampTextLetterSpacing(next.letterSpacing);
+    }
+  }
+  if ('strokeWidth' in next) {
+    if (next.strokeWidth === null || next.strokeWidth === undefined) {
+      delete next.strokeWidth;
+    } else {
+      const sw = Number(next.strokeWidth);
+      next.strokeWidth = Number.isFinite(sw)
+        ? roundTextEffectNumber(Math.max(0, Math.min(TEXT_STROKE_WIDTH_MAX, sw)))
+        : 0;
+    }
+  }
+  return next;
+}
+
+export function resolveComputedTextEffects(textStyle) {
+  const boostRaw = Number(textStyle?.weightBoost);
+  const weightBoost = Number.isFinite(boostRaw)
+    ? Math.max(0, Math.min(TEXT_WEIGHT_BOOST_MAX, boostRaw))
+    : 0;
+  const fillPattern = textStyle?.fillPattern === 'halftone' ? 'halftone' : 'none';
+  const scaleRaw = Number(textStyle?.fillPatternScale);
+  const fillPatternScale = Number.isFinite(scaleRaw) && scaleRaw > 0
+    ? Math.max(TEXT_FILL_PATTERN_SCALE_MIN, Math.min(TEXT_FILL_PATTERN_SCALE_MAX, scaleRaw))
+    : TEXT_FILL_PATTERN_SCALE_DEFAULT;
+  const outline2Raw = Number(textStyle?.outline2Width);
+  const outline2Width = Number.isFinite(outline2Raw)
+    ? Math.max(0, Math.min(TEXT_OUTLINE2_WIDTH_MAX, outline2Raw))
+    : 0;
+  const outline2Color = isTextEffectColor(textStyle?.outline2Color)
+    ? String(textStyle.outline2Color)
+    : TEXT_OUTLINE2_COLOR_DEFAULT;
+  return {
+    weightBoost,
+    fillPattern,
+    fillPatternScale,
+    outline2Width,
+    outline2Color,
+    letterSpacing: clampTextLetterSpacing(textStyle?.letterSpacing),
+    // 太らせ半径は文字サイズ比例（weightBoost 100 で 0.08em、60 で 0.048em）。
+    boostRadiusFor: (charPx) => (charPx * 0.08 * weightBoost) / 100,
+    active: weightBoost > 0 || fillPattern === 'halftone' || outline2Width > 0,
+  };
+}
+
+
+// ---------------------------------------------------------------------------
+// v8.1.7: 名前付きエフェクトセットのテキスト展開。
+// レジストリ・組み込み・正規化は effectSets.js が正。ここでは
+// clip.effectSet を描画用 textStyle の内部フラット項目へ展開するだけ。
+// ---------------------------------------------------------------------------
+
+export {
+  BUILTIN_EFFECT_SETS,
+  EFFECT_TYPE_REGISTRY,
+  EFFECT_TYPES,
+  normalizeEffectList,
+  normalizeEffectSets,
+  listEffectSetNames,
+  resolveEffectSet,
+} from './effectSets.js?ver=8.2.0';
+
+/**
+ * clip.effectSet を描画用 textStyle へ展開する。
+ * セット無しは元のオブジェクトそのまま（従来描画と同一）。
+ * 未知の名前・適用不能だけのセットは素の文字へフォールバックする。
+ */
+export function applyEffectSetToTextStyle(textStyle, effectSetName, projectSets) {
+  const name = normalizeEffectSetName(effectSetName);
+  if (!name || !textStyle) return textStyle;
+  const resolved = resolveEffectSet(name, projectSets, 'text');
+  const base = { ...textStyle };
+  for (const k of [
+    'effectSet',
+    'weightBoost', 'fillPattern', 'fillPatternScale',
+    'outline2Width', 'outline2Color', 'letterSpacing', 'strokeWidth',
+    'shadowOffsetX', 'shadowOffsetY', 'shadowColor',
+  ]) {
+    delete base[k];
+  }
+  if (!resolved.found) return base;
+  return { ...base, ...resolved.flat };
+}
+export const applyTextEffectSet = applyEffectSetToTextStyle;
+
+// 描画時のプロジェクト定義セット（モジュール状態）。
+// プレビュー／書き出しの本経路は renderStageFrame の引数で明示的に渡し、
+// サムネイル等の補助経路はこの状態にフォールバックする（beatMod と同じ作法）。
+let renderEffectSets = {};
+export function setRenderEffectSets(sets) {
+  renderEffectSets = normalizeEffectSets(sets);
+  return renderEffectSets;
+}
+export function getRenderEffectSets() {
+  return renderEffectSets;
+}
+export const setRenderTextEffectSets = setRenderEffectSets;
+export const getRenderTextEffectSets = getRenderEffectSets;
+
+function createComputedTextCanvas(w, h) {
+  const canvas =
+    typeof document !== 'undefined' && document.createElement
+      ? document.createElement('canvas')
+      : new OffscreenCanvas(w, h);
+  canvas.width = w;
+  canvas.height = h;
+  return canvas;
+}
+
+const computedColorCache = new Map();
+function parseComputedTextColor(value) {
+  const raw = String(value || '').trim();
+  if (computedColorCache.has(raw)) return computedColorCache.get(raw);
+  let rgba = null;
+  const hex = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.exec(raw);
+  if (hex) {
+    const h = hex[1];
+    if (h.length === 3) {
+      rgba = [0, 1, 2].map((i) => parseInt(h[i] + h[i], 16)).concat(1);
+    } else {
+      rgba = [
+        parseInt(h.slice(0, 2), 16),
+        parseInt(h.slice(2, 4), 16),
+        parseInt(h.slice(4, 6), 16),
+        h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1,
+      ];
+    }
+  } else {
+    const fn = /^rgba?\(\s*([0-9.]+%?)\s*,\s*([0-9.]+%?)\s*,\s*([0-9.]+%?)\s*(?:,\s*([0-9.]+%?)\s*)?\)$/.exec(raw);
+    if (fn) {
+      const chan = (v) => (v.endsWith('%') ? (parseFloat(v) / 100) * 255 : parseFloat(v));
+      const alphaRaw = fn[4] === undefined ? 1 : fn[4].endsWith('%') ? parseFloat(fn[4]) / 100 : parseFloat(fn[4]);
+      rgba = [chan(fn[1]), chan(fn[2]), chan(fn[3]), Math.max(0, Math.min(1, alphaRaw))];
+    } else if (raw === 'transparent') {
+      rgba = [0, 0, 0, 0];
+    }
+  }
+  if (!rgba) {
+    // 名前付き色などは 1px キャンバスに塗って読み戻す（キャッシュされる）。
+    try {
+      const c = createComputedTextCanvas(1, 1);
+      const cctx = c.getContext('2d');
+      cctx.fillStyle = raw || '#000000';
+      cctx.fillRect(0, 0, 1, 1);
+      const d = cctx.getImageData(0, 0, 1, 1).data;
+      rgba = [d[0], d[1], d[2], d[3] / 255];
+    } catch (_) {
+      rgba = [0, 0, 0, 1];
+    }
+  }
+  rgba = [
+    Math.max(0, Math.min(255, rgba[0])),
+    Math.max(0, Math.min(255, rgba[1])),
+    Math.max(0, Math.min(255, rgba[2])),
+    Math.max(0, Math.min(1, rgba[3])),
+  ];
+  if (computedColorCache.size > 128) computedColorCache.clear();
+  computedColorCache.set(raw, rgba);
+  return rgba;
+}
+
+// Felzenszwalb & Huttenlocher の分離型ユークリッド距離変換（1次元）。
+function edt1d(f, d, n, v, z) {
+  let k = 0;
+  v[0] = 0;
+  z[0] = -Infinity;
+  z[1] = Infinity;
+  for (let q = 1; q < n; q++) {
+    let s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+    while (s <= z[k]) {
+      k--;
+      s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+    }
+    k++;
+    v[k] = q;
+    z[k] = s;
+    z[k + 1] = Infinity;
+  }
+  k = 0;
+  for (let q = 0; q < n; q++) {
+    while (z[k + 1] < q) k++;
+    const dx = q - v[k];
+    d[q] = dx * dx + f[v[k]];
+  }
+}
+
+function squaredDistanceToSource(isSource, w, h) {
+  const INF = 1e12;
+  const tmp = new Float64Array(w * h);
+  const out = new Float64Array(w * h);
+  const maxN = Math.max(w, h);
+  const f = new Float64Array(maxN);
+  const d = new Float64Array(maxN);
+  const v = new Int32Array(maxN);
+  const z = new Float64Array(maxN + 1);
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) f[y] = isSource[y * w + x] ? 0 : INF;
+    edt1d(f, d, h, v, z);
+    for (let y = 0; y < h; y++) tmp[y * w + x] = d[y];
+  }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) f[x] = tmp[y * w + x];
+    edt1d(f, d, w, v, z);
+    for (let x = 0; x < w; x++) out[y * w + x] = d[x];
+  }
+  return out;
+}
+
+/**
+ * グリフのアルファから符号付き距離場を作る。内側が負、外側が正。
+ * 閾値 r で切ると「r px 太らせたシルエット」になり、角は丸く膨らむ
+ * （stroke のような角の尖りが出ない）。決定的で乱数は使わない。
+ */
+export function computeGlyphSignedDistance(alpha, w, h) {
+  const inside = new Uint8Array(w * h);
+  let insideCount = 0;
+  for (let i = 0; i < w * h; i++) {
+    if (alpha[i] >= 96) {
+      inside[i] = 1;
+      insideCount++;
+    }
+  }
+  const sdf = new Float32Array(w * h);
+  if (insideCount === 0) {
+    sdf.fill(1e6);
+    return sdf;
+  }
+  if (insideCount === w * h) {
+    sdf.fill(-1e6);
+    return sdf;
+  }
+  const outside = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) outside[i] = inside[i] ? 0 : 1;
+  const distToInside = squaredDistanceToSource(inside, w, h);
+  const distToOutside = squaredDistanceToSource(outside, w, h);
+  for (let i = 0; i < w * h; i++) {
+    sdf[i] = Math.sqrt(distToInside[i]) - Math.sqrt(distToOutside[i]);
+  }
+  return sdf;
+}
+
+const computedGlyphCache = new Map();
+let computedGlyphCachePixels = 0;
+const COMPUTED_GLYPH_CACHE_MAX_ENTRIES = 320;
+const COMPUTED_GLYPH_CACHE_MAX_PIXELS = 18 * 1024 * 1024;
+
+export function getComputedTextGlyphCacheStats() {
+  return { entries: computedGlyphCache.size, pixels: computedGlyphCachePixels };
+}
+
+export function clearComputedTextGlyphCache() {
+  computedGlyphCache.clear();
+  computedGlyphCachePixels = 0;
+}
+
+function buildComputedGlyphSprite(params) {
+  const {
+    ch,
+    charPx,
+    fontFamily,
+    mode,
+    style,
+    fillColor,
+    outlineColor,
+    effectiveStrokeW,
+    fillOpacity,
+    effects,
+    silhouetteColor,
+    silhouetteRadius,
+  } = params;
+  const boostRadius = effects.boostRadiusFor(charPx);
+  const outlineExtent = effectiveStrokeW > 0 ? effectiveStrokeW / 2 : 0;
+  const outerRadius =
+    mode === 'silhouette'
+      ? silhouetteRadius
+      : boostRadius + outlineExtent + effects.outline2Width;
+  const pad = Math.ceil(outerRadius + 3);
+
+  // まず素のグリフを測ってマスク用キャンバスの大きさを決める。
+  const measureCanvas = createComputedTextCanvas(1, 1);
+  const measureCtx = measureCanvas.getContext('2d');
+  measureCtx.font = `900 ${charPx}px ${fontFamily}`;
+  const advance = Math.max(1, measureCtx.measureText(ch).width);
+
+  const w = Math.max(2, Math.ceil(advance + pad * 2));
+  const h = Math.max(2, Math.ceil(charPx * 1.6 + pad * 2));
+  const centerX = pad + advance / 2;
+  const centerY = h / 2;
+
+  const maskCanvas = createComputedTextCanvas(w, h);
+  const maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
+  maskCtx.font = `900 ${charPx}px ${fontFamily}`;
+  maskCtx.textAlign = 'center';
+  maskCtx.textBaseline = 'middle';
+  maskCtx.fillStyle = '#ffffff';
+  maskCtx.fillText(ch, centerX, centerY);
+  const maskData = maskCtx.getImageData(0, 0, w, h).data;
+  const alpha = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) alpha[i] = maskData[i * 4 + 3];
+  const sdf = computeGlyphSignedDistance(alpha, w, h);
+
+  const outCanvas = createComputedTextCanvas(w, h);
+  const outCtx = outCanvas.getContext('2d');
+  const image = outCtx.createImageData(w, h);
+  const px = image.data;
+
+  const composite = (i, rgba, layerAlpha) => {
+    const srcA = Math.max(0, Math.min(1, layerAlpha)) * rgba[3];
+    if (srcA <= 0) return;
+    const o = i * 4;
+    const dstA = px[o + 3] / 255;
+    const outA = srcA + dstA * (1 - srcA);
+    if (outA <= 0) return;
+    px[o] = (rgba[0] * srcA + px[o] * dstA * (1 - srcA)) / outA;
+    px[o + 1] = (rgba[1] * srcA + px[o + 1] * dstA * (1 - srcA)) / outA;
+    px[o + 2] = (rgba[2] * srcA + px[o + 2] * dstA * (1 - srcA)) / outA;
+    px[o + 3] = outA * 255;
+  };
+  const dilatedAlpha = (dist, radius) =>
+    Math.max(0, Math.min(1, radius - dist + 0.5));
+  const bandAlpha = (dist, inner, outer) =>
+    Math.max(0, Math.min(1, Math.min(dist - inner, outer - dist) + 0.5));
+
+  if (mode === 'silhouette') {
+    const rgba = parseComputedTextColor(silhouetteColor);
+    for (let i = 0; i < w * h; i++) {
+      composite(i, rgba, Math.max(alpha[i] / 255, dilatedAlpha(sdf[i], silhouetteRadius)));
+    }
+  } else {
+    // 奥から: 二重縁取り → 縁取り → 塗り（ハーフトーンは塗りの中だけ）。
+    // mode 'back' は縁取り層だけ、'front' は塗りだけ（行全体で縁取りを
+    // 先に描き切る二層描画用。太い縁取りが隣の字の塗りを食わない）。
+    if (mode !== 'front' && effects.outline2Width > 0) {
+      const rgba = parseComputedTextColor(effects.outline2Color);
+      if (style === 'hollow') {
+        const inner = boostRadius + outlineExtent;
+        const outer = inner + effects.outline2Width;
+        for (let i = 0; i < w * h; i++) composite(i, rgba, bandAlpha(sdf[i], inner, outer));
+      } else {
+        const radius = boostRadius + outlineExtent + effects.outline2Width;
+        for (let i = 0; i < w * h; i++) composite(i, rgba, dilatedAlpha(sdf[i], radius));
+      }
+    }
+    if (mode !== 'front' && effectiveStrokeW > 0) {
+      const rgba = parseComputedTextColor(outlineColor);
+      if (style === 'hollow') {
+        const inner = boostRadius - outlineExtent;
+        const outer = boostRadius + outlineExtent;
+        for (let i = 0; i < w * h; i++) composite(i, rgba, bandAlpha(sdf[i], inner, outer));
+      } else {
+        const radius = boostRadius + outlineExtent;
+        for (let i = 0; i < w * h; i++) composite(i, rgba, dilatedAlpha(sdf[i], radius));
+      }
+    }
+    if (mode !== 'back' && style !== 'hollow' && fillOpacity > 0.005) {
+      const rgba = parseComputedTextColor(fillColor);
+      const halftone = effects.fillPattern === 'halftone';
+      const pitch = effects.fillPatternScale;
+      const dotRadius = pitch * 0.34;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = y * w + x;
+          const fillA =
+            Math.max(alpha[i] / 255, dilatedAlpha(sdf[i], boostRadius)) * fillOpacity;
+          if (fillA <= 0) continue;
+          let [r, g, b, a] = rgba;
+          if (halftone) {
+            // ドット格子はグリフ中心基準で決定的。塗りアルファの内側だけ暗くする。
+            const gx = (((x - centerX) % pitch) + pitch) % pitch - pitch / 2;
+            const gy = (((y - centerY) % pitch) + pitch) % pitch - pitch / 2;
+            const dot = Math.max(
+              0,
+              Math.min(1, dotRadius - Math.sqrt(gx * gx + gy * gy) + 0.5)
+            );
+            const factor = 1 - 0.48 * dot;
+            r *= factor;
+            g *= factor;
+            b *= factor;
+          }
+          composite(i, [r, g, b, a], fillA);
+        }
+      }
+    }
+  }
+
+  outCtx.putImageData(image, 0, 0);
+  return { canvas: outCanvas, width: w, height: h, centerX, centerY, pixels: w * h };
+}
+
+function getComputedGlyphSprite(params) {
+  const key = JSON.stringify([
+    params.ch,
+    params.charPx,
+    params.fontFamily,
+    params.mode,
+    params.style,
+    params.fillColor,
+    params.outlineColor,
+    params.effectiveStrokeW,
+    params.fillOpacity,
+    params.effects.weightBoost,
+    params.effects.fillPattern,
+    params.effects.fillPatternScale,
+    params.effects.outline2Width,
+    params.effects.outline2Color,
+    params.silhouetteColor || '',
+    params.silhouetteRadius || 0,
+  ]);
+  const hit = computedGlyphCache.get(key);
+  if (hit) {
+    // LRU: 直近使用を末尾へ寄せる。
+    computedGlyphCache.delete(key);
+    computedGlyphCache.set(key, hit);
+    return hit;
+  }
+  let sprite = null;
+  try {
+    sprite = buildComputedGlyphSprite(params);
+  } catch (_) {
+    return null;
+  }
+  computedGlyphCache.set(key, sprite);
+  computedGlyphCachePixels += sprite.pixels;
+  while (
+    computedGlyphCache.size > COMPUTED_GLYPH_CACHE_MAX_ENTRIES ||
+    computedGlyphCachePixels > COMPUTED_GLYPH_CACHE_MAX_PIXELS
+  ) {
+    const oldestKey = computedGlyphCache.keys().next().value;
+    if (oldestKey === undefined || oldestKey === key) break;
+    computedGlyphCachePixels -= computedGlyphCache.get(oldestKey).pixels;
+    computedGlyphCache.delete(oldestKey);
+  }
+  return sprite;
+}
+
+function drawComputedGlyphSprite(ctx, sprite) {
+  if (!sprite) return false;
+  ctx.drawImage(
+    sprite.canvas,
+    -sprite.centerX,
+    -sprite.centerY,
+    sprite.width,
+    sprite.height
+  );
+  return true;
+}
+
+export function measureStyledTextBounds(ctx, textStyle, options = null) {
+  textStyle = applyEffectSetToTextStyle(textStyle, options?.effectSet, options?.effectSets ?? options?.effectSets ?? renderEffectSets);
   const {
     text = 'DROP!',
     font = 'sans',
@@ -469,7 +1012,13 @@ export function measureStyledTextBounds(ctx, textStyle) {
 
   const safeSize = Math.max(24, Math.min(220, Number(fontSize) || 84));
   const fontFamily = resolveFontFamily(font);
-  const extraSpacing = Number(letterSpacing || 0);
+  const extraSpacing = clampTextLetterSpacing(letterSpacing);
+  const effects = resolveComputedTextEffects(textStyle);
+  const measureStrokeW = Math.max(0, Math.min(TEXT_STROKE_WIDTH_MAX, Number(textStyle?.strokeWidth ?? 0) || 0));
+  const effectPadFor = (charPx) =>
+    effects.active || measureStrokeW > 24
+      ? effects.boostRadiusFor(charPx) + measureStrokeW / 2 + effects.outline2Width
+      : 0;
 
   let parsedLines = rawLines.map((l) => parseRichTextLine(l));
   if (!vertical && maxWidth > 40) {
@@ -489,7 +1038,8 @@ export function measureStyledTextBounds(ctx, textStyle) {
       }, 0)
     );
     const maxColsH = Math.max(...colHeights, safeSize);
-    return { width: Math.max(60, totalW + safeSize * 0.4), height: Math.max(60, maxColsH + safeSize * 0.4) };
+    const vPad = effectPadFor(safeSize * 2.5);
+    return { width: Math.max(60, totalW + safeSize * 0.4 + vPad * 2), height: Math.max(60, maxColsH + safeSize * 0.4 + vPad * 2) };
   }
 
   let maxW = 60;
@@ -509,10 +1059,11 @@ export function measureStyledTextBounds(ctx, textStyle) {
     totalH += maxPx * (hasRuby ? 1.62 : 1.26);
   });
 
-  return { width: maxW + safeSize * 0.35, height: Math.max(safeSize * 1.3, totalH + safeSize * 0.25) };
+  const hPad = effectPadFor(safeSize * 2.5);
+  return { width: maxW + safeSize * 0.35 + hPad * 2, height: Math.max(safeSize * 1.3, totalH + safeSize * 0.25) + hPad * 2 };
 }
 
-function renderStyledTextSinglePass(ctx, width, height, textStyle, animState = null, { disableAutoFit = false } = {}) {
+function renderStyledTextSinglePass(ctx, width, height, textStyle, animState = null, { disableAutoFit = false, shadowPassColor = null } = {}) {
   const {
     text = 'DROP!',
     color = '#ffffff',
@@ -532,7 +1083,29 @@ function renderStyledTextSinglePass(ctx, width, height, textStyle, animState = n
   const safeFillOpacity = style === 'hollow'
     ? 0
     : Math.max(0, Math.min(1, Number(fillOpacity ?? 1)));
-  const customStrokeW = Math.max(0, Math.min(24, Number(strokeWidth ?? 0) || 0));
+  const customStrokeW = Math.max(0, Math.min(TEXT_STROKE_WIDTH_MAX, Number(strokeWidth ?? 0) || 0));
+  const effects = resolveComputedTextEffects(textStyle);
+
+  // v8.1.6: テキストのハードシャドウ（ぼかしなしのオフセット影）。
+  // textStyle.shadowOffsetX / shadowOffsetY（-256〜256px、どちらかが非0）で
+  // 有効になり、色は shadowColor（#rrggbb / rgba()、不正時は rgba(0,0,0,0.55)）。
+  // 本体より先に、同じ組版を影色だけでずらして描く（再帰の影パス）。
+  // 影パスではグリフは影色のベタ塗りのみ、バナー/バッジの箱は描かない。
+  if (!shadowPassColor) {
+    const shX = Math.max(-256, Math.min(256, Math.round(Number(textStyle?.shadowOffsetX ?? 0) || 0)));
+    const shY = Math.max(-256, Math.min(256, Math.round(Number(textStyle?.shadowOffsetY ?? 0) || 0)));
+    if (shX !== 0 || shY !== 0) {
+      const shColRaw = String(textStyle?.shadowColor || '');
+      const shCol =
+        /^#[0-9a-fA-F]{6}$/.test(shColRaw) || /^rgba?\(\s*[0-9.,%\s]+\)$/.test(shColRaw)
+          ? shColRaw
+          : 'rgba(0,0,0,0.55)';
+      ctx.save();
+      ctx.translate(shX, shY);
+      renderStyledTextSinglePass(ctx, width, height, textStyle, animState, { disableAutoFit, shadowPassColor: shCol });
+      ctx.restore();
+    }
+  }
 
   const rawLines = String(text || 'TEXT')
     .split(/\r?\n/)
@@ -554,8 +1127,8 @@ function renderStyledTextSinglePass(ctx, width, height, textStyle, animState = n
 
   const extraSpacing =
     textAnim === 'trackingIn'
-      ? (1 - Math.min(1, progress * 2.2 * animSpeed)) * 42 + Number(letterSpacing || 0)
-      : Number(letterSpacing || 0);
+      ? (1 - Math.min(1, progress * 2.2 * animSpeed)) * 42 + effects.letterSpacing
+      : effects.letterSpacing;
 
   let parsedLines = rawLines.map((l) => parseRichTextLine(l));
   if (!vertical && Number(maxWidth) > 40) {
@@ -564,7 +1137,7 @@ function renderStyledTextSinglePass(ctx, width, height, textStyle, animState = n
     // 直後だけ maxWidth を超えて一時的に2行化し、収束すると1行に戻る
     // 事故が起きていた。過渡的な広がりは後段の fitFactor（行幅に応じた
     // 自動縮小）が吸収する。measureStyledTextBounds の判定とも一致する。
-    const wrapSpacing = Number(letterSpacing || 0);
+    const wrapSpacing = effects.letterSpacing;
     parsedLines = parsedLines.flatMap((tokens) =>
       wrapTokensByMaxWidth(ctx, tokens, safeSize, fontFamily, wrapSpacing, Number(maxWidth))
     );
@@ -604,8 +1177,118 @@ function renderStyledTextSinglePass(ctx, width, height, textStyle, animState = n
     return { rot: 0, dx: 0, dy: 0 };
   };
 
-  const drawSingleGlyph = (ch, charPx, fillCol, isKaraokeLit) => {
+  const drawSingleGlyph = (ch, charPx, fillCol, isKaraokeLit, layer = 'all') => {
     ctx.font = `900 ${charPx}px ${fontFamily}`;
+
+    // v8.1.7: 計算エフェクト有効時はキャッシュ済みグリフスプライトを描く。
+    // 影パスも太らせ＋縁取り込みのシルエットから作るので、影と本体の
+    // 輪郭が一致する。popChars / カラオケ / 縦書きもこの1点を通る。
+    if (effects.active) {
+      const outlineVisible = Boolean(outlineColor && outlineColor !== 'transparent');
+      const effectiveStrokeW =
+        style === 'hollow'
+          ? customStrokeW > 0
+            ? customStrokeW
+            : Math.max(2.5, Math.round(charPx * 0.065))
+          : style === 'flat'
+          ? outlineVisible
+            ? customStrokeW
+            : 0
+          : outlineVisible
+          ? customStrokeW > 0
+            ? customStrokeW
+            : Math.max(
+                style === 'extrude3d' ? 2 : 3,
+                Math.round(charPx * (style === 'extrude3d' ? 0.065 : 0.13))
+              )
+          : 0;
+      const spriteOutlineColor =
+        style === 'hollow' && !outlineVisible ? fillCol : outlineColor;
+      const baseParams = {
+        ch,
+        charPx,
+        fontFamily,
+        style,
+        fillColor: fillCol,
+        outlineColor: spriteOutlineColor,
+        effectiveStrokeW,
+        fillOpacity: safeFillOpacity,
+        effects,
+      };
+      if (shadowPassColor) {
+        const silhouetteRadius =
+          effects.boostRadiusFor(charPx) +
+          (effectiveStrokeW > 0 ? effectiveStrokeW / 2 : 0) +
+          effects.outline2Width;
+        const sprite = getComputedGlyphSprite({
+          ...baseParams,
+          mode: 'silhouette',
+          silhouetteColor: shadowPassColor,
+          silhouetteRadius,
+        });
+        if (drawComputedGlyphSprite(ctx, sprite)) return;
+      } else if (style === 'extrude3d') {
+        const depthPx = Math.max(2, Math.round(safeDepth * (charPx / safeSize)));
+        const accentSprite = getComputedGlyphSprite({
+          ...baseParams,
+          mode: 'silhouette',
+          silhouetteColor: accentColor,
+          silhouetteRadius: effects.boostRadiusFor(charPx),
+        });
+        const mainSprite = getComputedGlyphSprite({
+          ...baseParams,
+          mode: layer === 'all' ? 'main' : layer,
+        });
+        if (accentSprite && mainSprite) {
+          if (layer !== 'front') {
+            ctx.save();
+            ctx.shadowColor = 'rgba(0,0,0,0.45)';
+            ctx.shadowBlur = Math.max(4, Math.round(depthPx * 0.7));
+            ctx.shadowOffsetX = Math.round(depthPx * 0.35);
+            ctx.shadowOffsetY = Math.round(depthPx * 0.35);
+            ctx.translate(depthPx, depthPx);
+            drawComputedGlyphSprite(ctx, accentSprite);
+            ctx.restore();
+            for (let d = depthPx - 1; d >= 1; d--) {
+              ctx.save();
+              ctx.translate(d, d);
+              drawComputedGlyphSprite(ctx, accentSprite);
+              ctx.restore();
+            }
+          }
+          drawComputedGlyphSprite(ctx, mainSprite);
+          return;
+        }
+      } else {
+        if (layer !== 'front' && style === 'neon') {
+          ctx.shadowColor = isKaraokeLit ? accentColor : color;
+          ctx.shadowBlur =
+            textAnim === 'blink' ? 14 + Math.abs(Math.sin(elapsed * 10 * animSpeed)) * 28 : 26;
+        } else if (layer !== 'front' && style === 'shadow') {
+          ctx.shadowColor = 'rgba(0,0,0,0.9)';
+          ctx.shadowBlur = 12;
+          ctx.shadowOffsetX = 6;
+          ctx.shadowOffsetY = 6;
+        }
+        const sprite = getComputedGlyphSprite({
+          ...baseParams,
+          mode: layer === 'all' ? 'main' : layer,
+        });
+        if (drawComputedGlyphSprite(ctx, sprite)) return;
+      }
+      // スプライト生成に失敗した環境では従来描画へフォールバックする。
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 0;
+    }
+
+    // v8.1.6: 影パスではグリフのシルエットを影色でベタ塗りするだけ
+    if (shadowPassColor) {
+      ctx.fillStyle = shadowPassColor;
+      ctx.fillText(ch, 0, 0);
+      return;
+    }
 
     if (style === 'hollow') {
       const lw = customStrokeW > 0 ? customStrokeW : Math.max(2.5, Math.round(charPx * 0.065));
@@ -732,7 +1415,7 @@ function renderStyledTextSinglePass(ctx, width, height, textStyle, animState = n
     );
     const maxColsH = Math.max(...colHeights, safeSize);
 
-    if (style === 'banner' || style === 'badge') {
+    if ((style === 'banner' || style === 'badge') && !shadowPassColor) {
       const pad = 36;
       const boxW = Math.min(width - 40, totalW + pad * 2);
       const boxH = Math.min(height - 80, maxColsH + pad * 2);
@@ -753,6 +1436,7 @@ function renderStyledTextSinglePass(ctx, width, height, textStyle, animState = n
       const colH = colHeights[colIdx];
       let cursorY = cy - colH / 2;
       const groupYBounds = new Map();
+      const placements = [];
 
       tokens.forEach((tk) => {
         const idx = charCounter++;
@@ -799,14 +1483,31 @@ function renderStyledTextSinglePass(ctx, width, height, textStyle, animState = n
         const fillCol = isKaraokeLit ? accentColor : color;
 
         const vAdj = getVerticalGlyphAdjust(tk.ch, charPx);
-        ctx.save();
-        ctx.translate(px + vAdj.dx * charScale, py + vAdj.dy * charScale);
-        const totalRot = ca.rot + vAdj.rot;
-        if (Math.abs(totalRot) > 0.001) ctx.rotate(totalRot);
-        ctx.scale(charScale, charScale);
-        drawSingleGlyph(tk.ch, charPx, fillCol, isKaraokeLit);
-        ctx.restore();
+        placements.push({
+          ch: tk.ch,
+          charPx,
+          fillCol,
+          isKaraokeLit,
+          x: px + vAdj.dx * charScale,
+          y: py + vAdj.dy * charScale,
+          rot: ca.rot + vAdj.rot,
+          scale: charScale,
+        });
       });
+
+      // v8.1.7: 計算エフェクト時は列全体の縁取り層を先に描き切ってから
+      // 塗り層を描く（太い縁取りが隣の字の塗りを食わない二層描画）。
+      const vLayers = effects.active && !shadowPassColor ? ['back', 'front'] : ['all'];
+      for (const layer of vLayers) {
+        for (const pl of placements) {
+          ctx.save();
+          ctx.translate(pl.x, pl.y);
+          if (Math.abs(pl.rot) > 0.001) ctx.rotate(pl.rot);
+          ctx.scale(pl.scale, pl.scale);
+          drawSingleGlyph(pl.ch, pl.charPx, pl.fillCol, pl.isKaraokeLit, layer);
+          ctx.restore();
+        }
+      }
 
       groupYBounds.forEach((g) => {
         if (!g.visible || !g.ruby) return;
@@ -818,7 +1519,7 @@ function renderStyledTextSinglePass(ctx, width, height, textStyle, animState = n
         const startRY = (g.yStart + g.yEnd) / 2 - (stepR * (rubyChars.length - 1)) / 2;
         ctx.save();
         ctx.font = `700 ${rubyPx}px ${fontFamily}`;
-        ctx.fillStyle = style === 'hollow' ? (outlineColor && outlineColor !== 'transparent' ? outlineColor : color) : color;
+        ctx.fillStyle = shadowPassColor || (style === 'hollow' ? (outlineColor && outlineColor !== 'transparent' ? outlineColor : color) : color);
         rubyChars.forEach((rch, ri) => {
           ctx.fillText(rch, rx, startRY + ri * stepR);
         });
@@ -853,9 +1554,13 @@ function renderStyledTextSinglePass(ctx, width, height, textStyle, animState = n
   const totalH = lineMetrics.reduce((s, m) => s + m.lineH, 0);
   const maxLineW = Math.max(...lineMetrics.map((m) => m.lineW), 120);
 
-  if (style === 'banner' || style === 'badge') {
-    const padX = 44;
-    const padY = 26;
+  if ((style === 'banner' || style === 'badge') && !shadowPassColor) {
+    const effectPad =
+      effects.active || customStrokeW > 24
+        ? effects.boostRadiusFor(safeSize) + customStrokeW / 2 + effects.outline2Width
+        : 0;
+    const padX = 44 + effectPad;
+    const padY = 26 + effectPad;
     const boxW = Math.min(width - 36, maxLineW + padX * 2);
     const boxH = Math.min(height - 80, totalH + padY * 2);
     ctx.save();
@@ -875,13 +1580,18 @@ function renderStyledTextSinglePass(ctx, width, height, textStyle, animState = n
     const baseY = lineTopY + lm.lineH / 2 + (lm.hasRuby ? lm.maxPx * 0.18 : 0);
     lineTopY += lm.lineH;
 
+    const fitPad =
+      effects.active || customStrokeW > 24
+        ? (effects.boostRadiusFor(lm.maxPx) + customStrokeW / 2 + effects.outline2Width) * 2
+        : 0;
     const fitFactor = disableAutoFit
       ? 1
-      : lm.lineW > width - 48
-      ? (width - 48) / lm.lineW
+      : lm.lineW + fitPad > width - 48
+      ? (width - 48) / (lm.lineW + fitPad)
       : 1;
     let cursorX = cx - (lm.lineW * fitFactor) / 2;
     const groupXBounds = new Map();
+    const placements = [];
 
     lm.charInfos.forEach((ci) => {
       const idx = globalCharIdx++;
@@ -928,13 +1638,32 @@ function renderStyledTextSinglePass(ctx, width, height, textStyle, animState = n
       const isKaraokeLit = textAnim === 'karaoke' && idx / Math.max(1, allChars) <= progress * animSpeed;
       const fillCol = isKaraokeLit ? accentColor : color;
 
-      ctx.save();
-      ctx.translate(px, py);
-      if (Math.abs(ca.rot) > 0.001) ctx.rotate(ca.rot);
-      ctx.scale(charScale, charScale);
-      drawSingleGlyph(ci.ch, ci.charPx, fillCol, isKaraokeLit);
-      ctx.restore();
+      placements.push({
+        ch: ci.ch,
+        charPx: ci.charPx,
+        fillCol,
+        isKaraokeLit,
+        x: px,
+        y: py,
+        rot: ca.rot,
+        scale: charScale,
+      });
     });
+
+    // v8.1.7: 計算エフェクト時は行全体の縁取り層を先に描き切ってから
+    // 塗り層を描く（太い縁取りが隣の字の塗りを食わない二層描画。
+    // popChars の文字ごとの拡縮・カラオケの色分けもそのまま効く）。
+    const layers = effects.active && !shadowPassColor ? ['back', 'front'] : ['all'];
+    for (const layer of layers) {
+      for (const pl of placements) {
+        ctx.save();
+        ctx.translate(pl.x, pl.y);
+        if (Math.abs(pl.rot) > 0.001) ctx.rotate(pl.rot);
+        ctx.scale(pl.scale, pl.scale);
+        drawSingleGlyph(pl.ch, pl.charPx, pl.fillCol, pl.isKaraokeLit, layer);
+        ctx.restore();
+      }
+    }
 
     groupXBounds.forEach((g) => {
       if (!g.visible || !g.ruby) return;
@@ -943,14 +1672,15 @@ function renderStyledTextSinglePass(ctx, width, height, textStyle, animState = n
       const ry = baseY - g.charPx * 0.72;
       ctx.save();
       ctx.font = `700 ${rubyPx}px ${fontFamily}`;
-      ctx.fillStyle = style === 'hollow' ? (outlineColor && outlineColor !== 'transparent' ? outlineColor : color) : color;
+      ctx.fillStyle = shadowPassColor || (style === 'hollow' ? (outlineColor && outlineColor !== 'transparent' ? outlineColor : color) : color);
       ctx.fillText(g.ruby, rx, ry);
       ctx.restore();
     });
   });
 }
 
-export function renderStyledTextToContext(ctx, width, height, textStyle, animState = null) {
+export function renderStyledTextToContext(ctx, width, height, textStyle, animState = null, options = null) {
+  textStyle = applyEffectSetToTextStyle(textStyle, options?.effectSet, options?.effectSets ?? options?.effectSets ?? renderEffectSets);
   const repeatX = Math.max(1, Math.min(12, Math.round(Number(textStyle?.repeatX ?? 1) || 1)));
   const repeatY = Math.max(1, Math.min(12, Math.round(Number(textStyle?.repeatY ?? 1) || 1)));
   const marqueeSpeed = Math.max(-600, Math.min(600, Number(textStyle?.marqueeSpeed ?? 0) || 0));
@@ -996,14 +1726,63 @@ export function renderStyledTextToContext(ctx, width, height, textStyle, animSta
   ctx.restore();
 }
 
-export function renderTextThumbnailCanvas(textStyle) {
+export function renderTextThumbnailCanvas(textStyle, options = null) {
   const canvas = document.createElement('canvas');
   canvas.width = 720;
   canvas.height = 960;
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, 720, 960);
-  renderStyledTextToContext(ctx, 720, 960, textStyle, null);
+  renderStyledTextToContext(ctx, 720, 960, textStyle, null, options);
   return canvas;
+}
+
+// v8.1.12: 文字素材はカード画像のキャンバス（720×960、1件 約2.6MiB）を持たない。
+// 文字クリップは textStyle から直接描くので再生・書き出しには要らず、歌詞42件の
+// プロジェクトでは約110MiB を使っていた。絵そのものが要る所（保存する PNG・
+// 静止画・スポイト・アセット管理の大きな表示）だけ、その場で描き起こす。
+export const TEXT_CARD_WIDTH = 720;
+export const TEXT_CARD_HEIGHT = 960;
+export function isTextCardItem(item) {
+  return Boolean(
+    item?.isText && !item.isVideo && !item.isAudio && typeof item.textStyle?.text === 'string' && item.textStyle.text
+  );
+}
+
+/** 文字カード1枚をその場で描き、fn へ渡し、終わったら画素メモリを返す。 */
+export async function withTextCardCanvas(item, fn) {
+  const canvas = renderTextThumbnailCanvas(item.textStyle);
+  try {
+    return await fn(canvas);
+  } finally {
+    canvas.width = 1;
+    canvas.height = 1;
+  }
+}
+
+// 画面表示用。続けて同じカードを使う間だけ数枚を使い回す
+const TEXT_CARD_CACHE_MAX = 6;
+const textCardCache = new Map(); // textStyle -> canvas（古い順）
+export function getDeckItemCanvas(item) {
+  if (item?.canvas) return item.canvas;
+  if (!isTextCardItem(item)) return null;
+  let canvas = textCardCache.get(item.textStyle);
+  if (canvas) textCardCache.delete(item.textStyle);
+  else canvas = renderTextThumbnailCanvas(item.textStyle);
+  textCardCache.set(item.textStyle, canvas);
+  while (textCardCache.size > TEXT_CARD_CACHE_MAX) textCardCache.delete(textCardCache.keys().next().value);
+  return canvas;
+}
+export function clearTextCardCache() {
+  textCardCache.clear();
+}
+
+/** 読み込み・復元で文字素材を登録する（キャンバスは持たず、サムネイルだけ作る）。 */
+export function createTextDeckItem({ id, name, textStyle }) {
+  const canvas = renderTextThumbnailCanvas(textStyle);
+  const thumbUrl = createLightweightThumbUrl(canvas, 180);
+  canvas.width = 1;
+  canvas.height = 1;
+  return { id, name: name || id, isText: true, textStyle, canvas: null, thumbUrl };
 }
 
 export function createTextCardAsset(options = {}) {
@@ -1017,26 +1796,46 @@ export function createTextCardAsset(options = {}) {
     fontSize: Math.max(24, Math.min(220, Number(options.fontSize) || 84)),
     extrudeDepth: Math.max(2, Math.min(28, Math.round(Number(options.extrudeDepth ?? 10) || 10))),
     fillOpacity: Math.max(0, Math.min(1, Number(options.fillOpacity ?? 1))),
-    strokeWidth: Math.max(0, Math.min(24, Number(options.strokeWidth ?? 0) || 0)),
+    strokeWidth: Math.max(0, Math.min(TEXT_STROKE_WIDTH_MAX, Number(options.strokeWidth ?? 0) || 0)),
     vertical: Boolean(options.vertical),
-    letterSpacing: Number(options.letterSpacing) || 0,
+    letterSpacing: clampTextLetterSpacing(options.letterSpacing),
     repeatX: Math.max(1, Math.min(12, Math.round(Number(options.repeatX ?? 1) || 1))),
     repeatY: Math.max(1, Math.min(12, Math.round(Number(options.repeatY ?? 1) || 1))),
     marqueeSpeed: Math.max(-600, Math.min(600, Number(options.marqueeSpeed ?? 0) || 0)),
     marqueeAlt: Boolean(options.marqueeAlt),
+    // v8.1.6: ハードシャドウは使われている場合だけ項目を持つ
+    // （既定のままなら textStyle の形を従来と変えない）
+    // v8.1.7: effectSet はクリップ直下の属性。素材の textStyle には置かない。
+    ...(Number(options.shadowOffsetX) || Number(options.shadowOffsetY)
+      ? {
+          shadowOffsetX: Math.max(-256, Math.min(256, Math.round(Number(options.shadowOffsetX) || 0))),
+          shadowOffsetY: Math.max(-256, Math.min(256, Math.round(Number(options.shadowOffsetY) || 0))),
+          shadowColor: options.shadowColor || 'rgba(0,0,0,0.55)',
+        }
+      : {}),
   };
 
-  const canvas = renderTextThumbnailCanvas(textStyle);
-  const firstLine = stripRichTextMarkup(textStyle.text).split(/\r?\n/)[0].trim() || 'TEXT';
+  const normalizedTextStyle = normalizeComputedTextStyle(textStyle, {
+    hasEffectSet: Boolean(normalizeEffectSetName(options.effectSet)),
+  });
+  const canvas = renderTextThumbnailCanvas(normalizedTextStyle, {
+    effectSet: options.effectSet,
+    effectSets: options.effectSets ?? options.effectSets,
+  });
+  const firstLine = stripRichTextMarkup(normalizedTextStyle.text).split(/\r?\n/)[0].trim() || 'TEXT';
   const cleanLabel = firstLine.slice(0, 12);
+
+  const thumbUrl = createLightweightThumbUrl(canvas, 180);
+  canvas.width = 1;
+  canvas.height = 1;
 
   return {
     id: options.id || `txt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     name: `T:${cleanLabel}`,
     isText: true,
-    textStyle,
-    canvas,
-    thumbUrl: canvas.toDataURL('image/png'),
+    textStyle: normalizedTextStyle,
+    canvas: null, // v8.1.12: 絵は要るときに getDeckItemCanvas / withTextCardCanvas で描く
+    thumbUrl,
   };
 }
 
@@ -1069,6 +1868,7 @@ export async function downsampleImageFile(file, maxDim = 1280) {
   canvas.height = h;
   const ctx = canvas.getContext('2d');
   ctx.drawImage(bitmap, 0, 0, w, h);
+  await registerCanvasSource(canvas, file, bitmap.width, bitmap.height); // v8.1.12（close() の後は寸法が 0 になる）
   bitmap.close();
 
   return {
@@ -1466,6 +2266,8 @@ function emitMainAudioEvent(text) {
     mainAudioEventSink(text);
   } catch (_) {}
 }
+// v8.1.3: MIDI ベイクのフェーズ行も同じシンクへ流す（センチネル＋デバッグログ）
+setMidiBakeEventSink((text) => emitMainAudioEvent(text));
 
 /**
  * Decode the main track on first demand. Mutates `audioData` in place

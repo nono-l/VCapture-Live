@@ -1,7 +1,7 @@
 import React, { useRef, useEffect, useState, useMemo, useCallback } from 'react';
 import htm from 'htm';
-import { Icons } from './icons.js?ver=8.1.1';
-import { LANE_NAMES, LANE_COLORS } from './renderer.js?ver=8.1.1';
+import { Icons } from './icons.js?ver=8.2.0';
+import { LANE_NAMES, LANE_COLORS } from './renderer.js?ver=8.2.0';
 
 const html = htm.bind(React.createElement);
 

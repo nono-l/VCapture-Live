@@ -1,0 +1,118 @@
+V Capture Live 0.8.15　2026年12月27日
+versionCode 28。次回は29以上。通常版のアプリIDは online.vtuder.vcapture.live、既存の署名キットでPC署名。前回のTEST版の鍵は環境に残っていないため、新しいTEST版は online.vtuder.vcapture.live.preview0815 を使います。鍵とパスワードは配布しません。
+
+■ iPhone内部音声
+VMirror由来の受信ライブラリを3 ABIとも再ビルド。mirror/program_audio.cpp でFFmpegのAAC-ELD、AAC-LC、ALACデコーダーからステレオPCMを取得します。integrate.py は同梱の上流ソースと同梱パッチを使って音声コールバックを組み込み、従来のOboe出力を取り外します。Receiver.onMirrorPcm → MirrorPcm → SwitchDesk.read → AudioDesk.feed → Commentary.mix → AAC という流れです。端末でのモニター再生は行いません。
+MirrorPcmは映像が承認されるまで受信状態のみ更新し、映像切替時に新規音声を採用。iPhoneの送信音量と配信側の音量を反映し、48kHzに変換します。初期バッファは60ms、映像の時刻情報が使える場合は音声の先行分を考慮します。消音・切断・入力変更・ストリームのリセット時にはバッファを破棄。マイクの動作は独立しています。「動画と STUDIO の音を送る」はiPhoneの音量設定に影響しません。
+ビルド済みの.soを同梱。通常はAndroid SDK 35、Build Tools 35.0.0、JDK 21で ANDROID_HOME を設定して bash build.sh --unsigned のみ実行します。受信ライブラリの再生成はmirror/README.mdを参照してください。
+テスト順は bash tests/PhoneCodec.sh → bash tests/SwitchTest.sh 。前者の出力があると、後者でAAC-ELDテスト音を再サンプリングしてローカルRTMPで実際に送受信します。SDKツールをPATHに設定してpython3 tests/MirrorApk.py、NDK設定後にpython3 tests/PhoneLink.pyを実行します。verificationに結果を同梱。署名検証ではダミー鍵を本番設定で拒否し、証明書をテスト専用に差し替えたコピーでの成功を確認しています。
+Android実機とiPhoneのAirPlay接続、本番配信、機種別の音ズレや長時間動作は未確認です。まず実機で映像と音のタイミング、iPhone側の消音と音量操作、連続切替を確認してください。
+
+以下は旧版の記録です。
+
+V Capture Live 0.8.14　2026年12月27日
+versionCode 27、次回は28以上。通常版は online.vtuder.vcapture.live で既存証明書のままPC上で署名します。以前のTEST鍵は作業環境に残っていないため、新しいTEST版は online.vtuder.vcapture.live.preview0814 と新しい証明書に変更しました。署名鍵・パスワードは配布物に含めません。
+
+ユーザー提供のVMirror 0.1.0からJNI、3 ABIの.so、Receiver、Video、StreamMathを取り込みました。mirror/upstreamに受信エンジンの元ソース、mirrorにライセンスと展開スクリプトを収録。mirror/README.mdは元アプリの参考資料で、VCapture本体はプロジェクト直下のbuild.shでビルドしてください。Android SDK Platform 35・Build Tools 35.0.0・JDK 21の環境でANDROID_HOMEを設定し、bash build.sh --unsigned を実行します。build/aligned.apk が通常版の未署名APKです。元のSTUDIO 8.2.0のビルド成果物も同梱済みです。
+
+SwitchPanel → MirrorDialog → MirrorSession で確認。SwitchDeskがIPHONEを選択したときだけReceiverを開始し、VideoはStudioGLのSurfaceを借りてMediaCodec出力を渡します。確認前はエンコーダーに待機画面を送った後に専用のTextureViewへ入力を描画し、表示成功後のみ承認可能。静止画でも承認後に前のテクスチャを使えます。切断通知と入力切替で受信を終了し、自動再接続は行いません。JNIの音声出力はスピーカー用で、配信用PCMの取得経路がないため開始しません。解説マイク、テロップ、コメント等は従来の合成処理を使います。
+tests/SwitchTest.sh は実際の切替ロジックと模擬Android入力によるテストです。12場面の出力をFFmpegでエンコードし、単一ローカルRTMP接続の受信映像・パケット時刻を照合します。SDKのbuild-toolsをPATHに追加して python3 tests/MirrorApk.py でJNIと権限を検査できます。受信ライブラリは提供ファイルのまま、再コンパイルしていません。verificationのsign.logには通常版ツールでのダミー鍵拒否と検証用コピーのダミー署名成功を記録。Android実機、iPhoneとの通信、実配信は未検証です。
+
+以下は旧版の記録です。
+
+V Capture Live 0.8.13　2026年12月26日
+
+versionCode は26。次回は27以上。TEST 0.8.11・0.8.12と同じアプリIDと証明書。通常版は未署名の更新データをPCで署名します。配布物に秘密鍵やパスワードは含めません。
+
+ユーザー提供の V-ST-wp-v8_2_0.zip の assets/studio を使い、内蔵エディタを 8.2.0 に更新しました。音声の初期化に合わせて generate.mjs の48kHzフックを更新し、比較キャンバスのために mediabunny 1.66.8 を同梱しています。ビルドは studio-build 内で npm ci --ignore-scripts と node generate.mjs。その後プロジェクト直下で bash build.sh --unsigned を実行します。
+sampleSources.js と settingsModal.js、app.js が設定・読込先の選択を担当します。同梱版の StudioActivity にだけ StudioHubs を追加し、既存のWebViewの外部ページ制限を維持します。SampleHub が登録先を正規化、公開一覧を取得し、プロジェクトURLを一時的な識別子に置き換えます。承認した作品だけ /official/ の同一オリジン経由で既存のZIPストリーミング読込に渡します。設定は SharedPreferences の official-samples に保存します。外部ZIP版のネットワーク権限は変更しません。
+テストは tests/run.sh、tests/ShowroomTest.sh（JSON依存取得）、tests/SampleHubTest.sh、CHROMIUM_PATH 指定で python3 tests/HubBrowser.py の順です。SampleHubTest.sh は引数に一覧応答JSONのパスも指定できます。テストの通信先は模擬応答です。実ハブの一覧2件を確認し、作品本体はローカル試験用ZIPに差し替えて検証しました。実作品2件の読み込みとAndroid実機での通信・配信は未検証です。
+tests/StudioArchiveTest.sh で元のWordPress版ZIPを読み込めることも確認しました。テスト結果は verification に入れています。
+
+以下は旧版の記録です。
+
+V Capture Live 0.8.12　2026年12月23日
+
+versionCode 25。次回は26以上。TEST版は0.8.11と同じ online.vtuder.vcapture.live.preview0811 と証明書です。通常版は online.vtuder.vcapture.live のまま、PCで元の鍵とパスワードを使って署名します。配布物に秘密鍵・パスワードはありません。
+
+RoomPanel.probeDialog から RoomPicker を開きます。受信テスト専用で、本番のマイルーム検出処理や配信操作を分離しています。RoomDirectory は公開 api/live/onlives のレスポンスを読み、重複をルームIDでまとめ、ルーム名とサムネイル、ジャンル、IDだけをローカルの room-picker.html に渡します。リストの更新は手動です。配信終了直後や通信状態によって実際の配信状況と異なることがあります。
+アプリ内WebViewでの選択は掲載中のIDか、公式サイトのルーム・プロフィールのリンクだけを対象にします。「受信開始」を押した場合のみ RoomInbox.trial に渡します。切り替えるとテスト履歴を消去します。ブラウザを閉じても本番設定は変更しません。
+検証は tests/RoomTest.sh のあとに CHROMIUM_PATH を指定して bash tests/DirectoryTest.sh を実行します。引数に公開一覧のJSONのパスを指定するとモバイル幅の確認もできます。外部APIの応答原文は配布物に含めません。WebView上のAndroid実機操作、公式サイトの画面遷移、実配信での受信は未確認です。
+
+以下は旧版の記録です。
+
+V Capture Live 0.8.11　2026年12月23日
+
+versionCode は24、次回は25以上。通常版 online.vtuder.vcapture.live は既存の証明書でPC署名してください。今回は未署名です。旧TEST鍵を復元できなかったため、新TEST版は online.vtuder.vcapture.live.preview0811 と新しいテスト証明書を使用します。旧TEST版に上書きできません。配布物には鍵・パスワードを含めません。
+
+RoomStream.message は対象チャンネル宛の MSG の本文を t 判定やギフト集約の前に RoomInbox.observe へ渡します。現在の worker だけが記録できます。RoomEvents に履歴を保持し、接続先を変更すると消去します。RoomPanel から EventMonitor を開き、種類を複数選択できます。通常一覧と Web リモコンに生JSONを公開しません。
+EventLog は共有用の構造情報だけをZIPに書き込みます。入力文字列は出力しません。許可した名称以外はZIP内で共通の仮番号を使います。ギフトは一部の数値を残します。MediaStore の保存に失敗した場合、未完成ファイルの削除を試みます。送信は端末の共有操作に任せます。
+テストは bash build.sh --unsigned、bash tests/ShowroomTest.sh、bash tests/RoomTest.sh の順です。RoomEventsTest は RoomTest から実行され、模擬ZIPを build/room-test に出力します。既存リモコンとマイクの試験は tests/RemoteTest.sh と tests/MicTest.sh です。verification に結果を収録しました。
+Android実機での画面・ダウンロード保存・共有先選択、SHOWROOMの実イベント受信は未確認です。
+
+以下は旧版の記録です。
+
+V Capture Live 0.8.10　2026年12月22日
+
+versionCode は23。次回更新は24以上にします。通常版とTEST版のアプリIDと証明書はそれぞれ従来どおりです。通常版の更新データは未署名です。秘密鍵・パスワードは配布物にありません。
+
+RemoteTools が配信単位でテロップとマイク操作を管理します。RemoteDesk で接続を照合し、本体UIスレッドで操作直前に配信・接続・状態の版を再確認します。マイクをオンにするには接続ごとの許可、配信画面の前面表示、Android権限が必要です。画面・スタジオ系は既存のサービス経由で切り替えます。テロップは StudioGL へ反映します。無変換時は拒否します。
+RoomInbox.trial はテスト専用です。メイン画面では独立した一覧、リハーサル中はリモコンと共通の一覧で動作します。RoomStream に本番のログイン情報を渡しません。切替時に集計と表示中の項目を消し、古い接続からの遅着を無視します。
+RoomGifts はギフトIDで一覧を参照し、無料区分、明示的な単価、一覧の point、補足情報の順で確認します。point は1個あたりのSG相当額です。受信状況に価格の取得元も表示します。
+
+検証結果は verification にあります。依存関係の準備は下の0.8.9の記録を参照してください。RoomTest.sh は引数なしで模擬試験、追加で一覧JSON・星の画像・ギクっの画像を渡すと公開一覧の確認も行います。配信スマホ実機・iOS Safari・第三者ルームのライブ受信・実際のギフト送信・通常版の本署名は未確認です。
+
+以下は旧版の記録です。
+
+V Capture Live 0.8.9　2026年12月22日
+
+通常版は online.vtuder.vcapture.live、TEST版は前回と同じ online.vtuder.vcapture.live.preview087 です。versionCode は22、次回は23以上にします。通常版の本署名は未実施です。秘密鍵・パスワードは配布物にありません。
+
+■ 変更内容
+RoomPanel と LanUi から配信中だけ起動できるリモコンを追加しました。Broadcast がリモコン用サーバーの開始、切断、配信終了時の破棄を管理します。Wi-Fi テスト用サーバーとは別の接続です。操作先は RoomInbox 内の同じ行です。連続ギフトで行が更新された場合は旧IDへの操作を拒否します。
+RemoteDesk と assets/lan/remote.html が6桁の番号で1台を登録し、約1秒ごとに変更を照会します。番号を5回間違えると新規登録を停止します。復旧はリモコンの終了と再開です。HTTPのため暗号化はありません。配信先URL、配信キー、ログイン情報、ユーザーID、メッセージ原文のJSONは渡しません。表示用の名前・コメント・ギフト情報は2台目へ送ります。
+Publisher から送信済みパケットを LivePreview に渡します。映像要求時だけ別スレッドで HLS を生成し、送信側は待ちません。待ち行列は最大160パケットか3 MiBです。確認用セグメントは従来の LanMux を使用します。プレビューへのハートビートが14秒途切れると変換を終了します。失敗時は映像確認だけを閉じ、再試行できます。プレビューには遅延があります。
+
+■ 再確認
+ビルドは README.md の手順を使います。bash build.sh --unsigned と bash tests/ShowroomTest.sh で依存ファイルを用意し、Java 21、FFmpeg、Python Playwright、CHROMIUM_PATH を設定して bash tests/RemoteTest.sh を実行します。テスト用RTMP受信はループバックのポート19462を使います。模擬コメントとギフト、画像代用の単色PNG、音声・映像のテスト信号を使います。結果は verification にあります。
+Android実機のQR表示と撮影、2台の実回線、iOS Safari、SHOWROOM本番アカウントでの長時間運用は未確認です。まず「2台での使い方.txt」に従いリハーサルで試してください。
+
+以下は旧版の記録です。
+
+V Capture Live 0.8.8　2026年12月22日
+
+通常版は online.vtuder.vcapture.live、テスト版は前回と同じ online.vtuder.vcapture.live.preview087。どちらもversionCode 21。次回は22以上にします。配布用の秘密鍵とパスワードは含めていません。
+変更はWi-Fiテストの受信機能です。送る側はブラウザだけで利用できます。QR画面で個別に許可します。保存後は手動で選択して使います。
+
+LanServer と LanUpload が、テスト専用URL内の files/offer、check、send、cancel を扱います。承認待ち90秒、許可後の開始待ち30秒、読込待ち20秒、転送時間は最大30分。64 KiB単位で処理します。ファイル名はUTF-8で200バイト以下。送信元IPと転送ごとの識別子を照合します。HTTPは暗号化されません。
+LanDownloads は MediaStore.Downloads に IS_PENDING を設定して保存し、全量の書込み後に公開します。使用可能容量はファイルサイズと予備64 MiBが必要です。失敗時は未完成の項目を削除します。LanUi が配信側、assets/lan/index.html が視聴側の操作を担当します。
+
+確認手順
+bash build.sh --unsigned で署名前のAPKを生成します。CHROMIUM_PATH にChromiumの実行ファイルを設定し、Python Playwright、FFmpeg、Java 21 を用意して bash tests/UploadTest.sh と bash tests/LanTest.sh を実行します。受信テスト用の承認処理はテスト内だけです。アプリ側は自動許可しません。
+今回のローカル試験は verification を参照してください。Androidの実ファイル保存・実Wi-Fi・iOS Safariでの送信と通常版の更新署名は未確認です。次は実機2台でファイル名、保存先、再生中の切断と再送を確認します。
+
+以下は旧版0.8.7の引き継ぎ記録です。
+
+V Capture Live　2026年12月22日　0.8.6 から 0.8.7 へ
+
+中断していた SHOWROOM のギフト画像・名称表示を実装。次の作業は Android 実機と本番の受信検証です。
+本体のアプリIDは online.vtuder.vcapture.live、versionCode は19から20に変更しました。次回更新は21以上です。
+変更後のソースは VCapture 内にあります。秘密鍵とパスワードは含めていません。
+
+■ 実装箇所
+RoomStream.event が MSG と購読キーに続く JSON を読み、RoomGifts.decode が t=2 の通知から名前と画像を個別に解決します。
+gift_name などや gift / g / gift_info 内の項目を先に調べ、足りない項目を live/gift_list の gift_id で補います。送り主のアバターをギフト画像として扱わないよう、汎用画像欄はギフト専用パスかIDに合うファイル名だけを受け付けます。
+GiftImages は静的配信元 static.showroom-live.com の /image/gift/ だけを HTTPS で取得し、リダイレクトしません。専用の画像処理ではログイン情報を渡しません。ファイル名か上記のURLが対象です。URLのバージョンをキャッシュキーに含めます。
+取得はワーカー1本で、同一画像をまとめ、保留は最大32件、失敗時は60秒間再要求を抑えます。メモリ64件、端末キャッシュは最大256件・16 MiB・有効期間7日。取得は1件1 MiBまで。GiftBitmap で縦横各2048pxまでの画像を最長辺約128px以下に縮小します。アニメーションは静止画として扱います。
+RoomInbox で差分・お礼・復元時に画像情報を保持します。RoomPanel は手元の一覧、RoomCard と StudioGL は配信映像に表示します。画像が遅れて届いても10秒の表示時間は延長しません。
+受信状況に表示される JSON・一覧などの情報源は、直近の通知を解析した時点の値です。画像の取得完了を表すものではありません。本文は診断情報に含めません。
+
+■ 確認したこと
+旧版APKの署名証明書は両方の signing.sha256 と一致。旧版の同梱アセット34件も元ソースと一致しました。
+Android SDK 35、Build Tools 35.0.0 でビルド。テスト版は別IDとテスト専用鍵で署名し、apksigner と zipalign で検証しました。
+tests/RoomTest.sh は模擬WebSocket、JSONの優先順位、ギフト一覧補完、件数・金額集計、遅れて済にした操作、表示解除、キャッシュの重複排除、失効と破損などを検査します。公開一覧の通常ギフト222件を照合し、キラキラ星とギクっの画像ファイルを確認しました。JVMで実際の画像1件の取得と次回のディスク再利用も確認しました。
+本番の送信・受信、実機の描画、ユーザーの鍵による更新は未確認です。前版の投票欄のブラウザ試験はこの環境にChromium本体がなく再実行できていません。投票欄のスクリプトは変更していません。
+
+■ 次の確認
+無変換を切り、リハーサルの「見本追加」→「映す」で花束を確認します。配信中にギフトを受信したら一覧上部の接続状態を押して「受信状況」を開き、直近の名前と画像が JSON と一覧のどちらから来たか確認します。実際のメッセージにどの項目が含まれるかは未確定です。
+テスト版は online.vtuder.vcapture.live.preview087 です。上書き用は元の署名キットと別保管のパスワードファイルでPC上の署名を行います。

@@ -12,7 +12,7 @@ final class MicControl {
     private Broadcast pending;
     private boolean granted,resumed;
     MicControl(Activity a){host=a;}
-    void resume(Broadcast b){resumed=true;if(granted)complete(b);}
+    void resume(Broadcast b){resumed=true;if(b!=null)b.localMic=new java.lang.ref.WeakReference<>(this);if(granted)complete(b);}
     void pause(){resumed=false;}
     void stop(){pending=null;granted=false;}
     private void toast(String text){Toast.makeText(host,text,Toast.LENGTH_SHORT).show();}
@@ -59,6 +59,19 @@ final class MicControl {
             toast("待機中もマイクの音が配信に入ります");
         if(b.mix.voice==0)toast("解説マイクの音量が 0% です。ミキサーで上げてください");
     }
+    static String remote(Broadcast b,boolean on){
+        LiveMic mic=b.mix.mic;
+        if(!b.live || b.done || b.show.stopped || Broadcast.active!=b)return "stale";
+        if(!on){mic.disable();return "ok";}
+        MicControl c=b.localMic==null?null:b.localMic.get();
+        if(c==null || !c.valid(b) || c.pending!=null)return "foreground";
+        if(!c.allowed())return "permission";
+        if(mic.state()==LiveMic.State.MUTED){mic.mute(false);return "ok";}
+        if(mic.wanted() || mic.state()==LiveMic.State.STOPPING)return "stale";
+        if(!service(b,true))return "service";
+        if(!mic.enable()){service(b,false);return "service";}
+        return "ok";
+    }
     static boolean service(Broadcast b,boolean on){
         try{
             if(b.mode==Broadcast.SCREEN)return ProjectionService.microphone(b,on);
@@ -68,6 +81,7 @@ final class MicControl {
     }
     void update(Button button,Broadcast b){
         LiveMic mic=b.mix.mic;
+        if(resumed && (b.localMic==null || b.localMic.get()!=this))b.localMic=new java.lang.ref.WeakReference<>(this);
         boolean waiting=pending!=null && pending==b;
         button.setEnabled(b.live && !b.show.stopped && !waiting && mic.state()!=LiveMic.State.STOPPING);
         button.setText(waiting?"許可待ち":mic.label());

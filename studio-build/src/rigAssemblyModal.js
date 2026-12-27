@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import htm from 'htm';
-import { Icons } from './icons.js?ver=8.1.1';
-import { guardDelete, useDeleteMode, DeleteModeSwitch } from './deleteGuard.js?ver=8.1.1';
+import { Icons } from './icons.js?ver=8.2.0';
+import { guardDelete, useDeleteMode, DeleteModeSwitch } from './deleteGuard.js?ver=8.2.0';
 import {
   STAGE_WIDTH,
   STAGE_HEIGHT,
@@ -11,7 +11,7 @@ import {
   normalizeAutoLipSync,
   normalizeSpringFollow,
   normalizeAutoEyeSaccade,
-} from './renderer.js?ver=8.1.1';
+} from './renderer.js?ver=8.2.0';
 
 const html = htm.bind(React.createElement);
 

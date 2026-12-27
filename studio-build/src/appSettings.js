@@ -9,7 +9,7 @@
  * 書き出し・全画面の本番確認・スナップショットには影響しない。
  */
 import { useEffect, useRef, useState } from 'react';
-import { STAGE_WIDTH, STAGE_HEIGHT } from './renderer.js?ver=8.1.1';
+import { STAGE_WIDTH, STAGE_HEIGHT } from './renderer.js?ver=8.2.0';
 
 const FPS_KEY = 'vermilion_studio_preview_fps_cap';
 const RES_KEY = 'vermilion_studio_preview_resolution';

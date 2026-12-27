@@ -10,6 +10,7 @@ import java.io.*;
 final class Broadcast {
     static final int FILE=0,SCREEN=1,USB=2,STUDIO=3,SWITCH=4;
     final RoomInbox inbox=new RoomInbox();
+    final GiftImages<android.graphics.Bitmap> gifts;
     void onAir(){
         if(live)return;
         try{inbox.start(RoomPanel.read(app),rehearsal,pass);}
@@ -18,6 +19,24 @@ final class Broadcast {
         live=true;
     }
     LanServer lan;
+    final LivePreview mirror;
+    volatile LanServer remote;
+    volatile RemoteDesk controls;
+    synchronized boolean reserve(LanServer server){
+        if(!live || done || show.stopped || remote!=null)return false;
+        tools.pass=pass;
+        controls=new RemoteDesk(inbox,mirror,rehearsal,key->{
+            android.graphics.Bitmap bitmap=gifts.lookup(key);
+            if(bitmap==null)return null;
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            return bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out)?out.toByteArray():null;
+        },tools);
+        remote=server;return true;
+    }
+    synchronized void disconnectRemote(LanServer server){
+        if(server==null || server!=remote)return;
+        remote=null;server.close();controls.close();controls=null;
+    }
     SwitchDesk desk;
     StudioFeed studio;
     static volatile Broadcast active;
@@ -37,7 +56,8 @@ final class Broadcast {
     volatile int cycle;
     volatile long pos;
     volatile android.view.Surface preview;
-    volatile StudioGL.Caption caption;
+    final RemoteTools tools;
+    java.lang.ref.WeakReference<MicControl> localMic;
     volatile boolean listen,pass;
     volatile String status="準備中…";
     volatile MediaProjection projection;
@@ -69,8 +89,14 @@ final class Broadcast {
     Broadcast(Context context,int type,int w,int h,int dpi,Uri file,Input camera,boolean source,
               Publisher.Endpoint endpoint,Commentary controls,Encoding options,int inputW,int inputH,boolean sr,boolean probe,boolean obs){
         inputWidth=inputW;inputHeight=inputH;show.net.setShowroom(sr,probe);
-        app=context.getApplicationContext();mode=type;width=w;height=h;density=dpi;uri=file;usb=camera;
+        app=context.getApplicationContext();
+        gifts=new GiftImages<>(new File(app.getCacheDir(),"showroom-gifts"),GiftBitmap::decode,inbox::imageReady,GiftImages::download);
+        inbox.images=gifts;
+        mode=type;width=w;height=h;density=dpi;uri=file;usb=camera;
         program=source;address=endpoint;mix=controls;encoding=options;
+        tools=new RemoteTools(r->main.post(r),mix,on->MicControl.remote(this,on),
+            ()->this==active && live && !done && !show.stopped);
+        mirror=new LivePreview(options.interval);show.net.mirror=mirror;
         lookup=obs?new ShowroomAccess():null;
         mix.mic.listen(()->main.post(this::micChanged));
         rehearsal=endpoint==null && !obs;if(rehearsal)show.net.rehearse();
@@ -85,12 +111,12 @@ final class Broadcast {
     }
     synchronized void stop(){
         if(done)return;
-        status="停止中…";mix.mic.close();show.cancel();if(lan!=null)lan.close();if(lookup!=null)lookup.cancel();
+        status="停止中…";disconnectRemote(remote);mix.mic.close();show.cancel();if(lan!=null)lan.close();if(lookup!=null)lookup.cancel();
         if(!launched)finish("配信をキャンセルしました");
     }
     synchronized void finish(String text){
         if(done)return;
-        mix.mic.close();inbox.close();address=null;status=stopReason==null?text:stopReason;live=false;done=true;
+        disconnectRemote(remote);mix.mic.close();inbox.close();address=null;status=stopReason==null?text:stopReason;live=false;done=true;
         if(active==this)active=null;
         if(desk!=null)main.post(()->SwitchService.end(this));
         if(mode==SCREEN)main.post(()->{

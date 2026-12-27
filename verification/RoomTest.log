@@ -1,0 +1,9 @@
+build/android-json.jar: OK
+花束　単価 10 SG相当
+未対応 ＋4個  40 SG相当　累計 9個  90 SG相当
+PASS incoming MSG, unknown t, 101, missing, invalid, channel isolation, multiple filters, 67 types, snapshot, exact local JSON, redacted ZIP, order, history caps
+PASS public room URL, GET only, no session, samples isolated, switch, late event, stop, saved settings, live guard
+PASS WebSocket subscription, fragmented text, ping, close, room filtering, SG estimates, gift differences, late arrivals, restore, display and rehearsal
+PASS exact official URLs, session opt-in, no header injection, request isolation, offline modes
+PASS event, catalog, missing name, safe URL, aggregation, late mark, restore, rehearsal
+PASS asynchronous loading, deduplication, RAM, disk, expiration, corrupt cache, failure cooldown

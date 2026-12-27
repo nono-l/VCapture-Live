@@ -1,0 +1,8 @@
+PASS AAC-ELD 480 frames/packet, 86400 stereo frames decoded
+PASS AAC-ELD 512 frames/packet, 92160 stereo frames decoded
+PASS AAC-LC 1024 frames/packet, 184320 stereo frames decoded
+PASS ALAC 61440 stereo frames decoded
+PASS eld channel peaks 550 880 Hz
+PASS eld512 channel peaks 550 880 Hz
+PASS lc channel peaks 550 880 Hz
+PASS alac channel peaks 550 880 Hz

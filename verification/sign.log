@@ -1,0 +1,48 @@
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): false
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+Signer #1 certificate DN: CN=VCapture TEST 0.8.15
+Signer #1 certificate SHA-256 digest: d12625844a023e82245ceeecaf719d35e290370d1fae571a6430c66fc29f79d9
+Signer #1 certificate SHA-1 digest: b9fdc2f2f95100f672fb4b0a9aa51208bf32c4d8
+Signer #1 certificate MD5 digest: f9b3ef1454d90f08fcf00b53616cf683
+Signer #1 key algorithm: RSA
+Signer #1 key size (bits): 3072
+Signer #1 public key SHA-256 digest: 46ea56c5fefd88baaccb770692bcdcaf790a6728e58e179a6a391d666a7773ae
+Signer #1 public key SHA-1 digest: 0c5551d739af31c8e2386504c7d322ad01b57098
+Signer #1 public key MD5 digest: a08507c7e3a55a5521604427bf6f735e
+package: name='online.vtuder.vcapture.live.preview0815' versionCode='28' versionName='0.8.15' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'
+application-label:'V Capture Live TEST 0.8.15'
+launchable-activity: name='online.vtuder.vcapture.MainActivity'  label='' icon=''
+package: name='online.vtuder.vcapture.live' versionCode='28' versionName='0.8.15' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'
+application-label:'V Capture Live'
+launchable-activity: name='online.vtuder.vcapture.MainActivity'  label='' icon=''
+arm64-v8a 15 entry points, 22 callback signatures, UVC + 3 mirror libraries OK
+armeabi-v7a 15 entry points, 22 callback signatures, UVC + 3 mirror libraries OK
+x86_64 15 entry points, 22 callback signatures, UVC + 3 mirror libraries OK
+PASS Wi-Fi and multicast permissions, GPL notice
+arm64-v8a 15 entry points, 22 callback signatures, UVC + 3 mirror libraries OK
+armeabi-v7a 15 entry points, 22 callback signatures, UVC + 3 mirror libraries OK
+x86_64 15 entry points, 22 callback signatures, UVC + 3 mirror libraries OK
+PASS Wi-Fi and multicast permissions, GPL notice
+    static final String EXPECT="4db323d651d8c7204a4efd4c985112df7e524de7f4eb8917e66ecf959bb170d9";
+warning: [options] system modules path not set in conjunction with -source 17
+Note: SignUpdate.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+1 warning
+warning: [options] system modules path not set in conjunction with -source 17
+Note: SignUpdate.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+1 warning
+0.8.6 の署名証明書と一致しません。
+署名と検証が完了しました。
+fixture15/VCapture-v0.8.15.apk
+Signer #1 certificate DN: CN=Dummy
+Signer #1 certificate SHA-256 digest: 1a14c0c1eaa47da27a0ac026e61de6310f400558d7c3e913802f27e95bc294c9
+Signer #1 certificate SHA-1 digest: efbd2952e2b2e9b2f2c493f21e741df2883808e5
+Signer #1 certificate MD5 digest: 90a95eb7f1e07751a092131fdc3a4319
+PASS identical TEST and update code, runtime assets and libraries 70

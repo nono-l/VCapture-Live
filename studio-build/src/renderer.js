@@ -1,7 +1,22 @@
-import { renderStyledTextToContext, measureStyledTextBounds } from './audio.js?ver=8.1.1';
-import { renderMidiStageCanvas } from './midiMain.js?ver=8.1.1';
-import { APP_VERSION } from './releaseNotes.js?ver=8.1.1';
-import { canvasBlurFilterSupported, glBlurRegion, canvasBlurRegion, shadowCanvasCpu } from './glBlur.js?ver=8.1.1';
+import { renderStyledTextToContext, measureStyledTextBounds, applyEffectSetToTextStyle, computeGlyphSignedDistance, setRenderEffectSets as setAudioRenderEffectSets, getRenderEffectSets, isTextCardItem, getDeckItemCanvas } from './audio.js?ver=8.2.0';
+import { normalizeEffectSets, normalizeEffectSetName, resolveEffectSet, computeJellyWobbleScale, computeWaveOffset } from './effectSets.js?ver=8.2.0';
+import { renderMidiStageCanvas } from './midiMain.js?ver=8.2.0';
+import { APP_VERSION } from './releaseNotes.js?ver=8.2.0';
+import { formatAiStateMarkHudLines } from './aiStateMark.js?ver=8.2.0';
+import { canvasBlurFilterSupported, glBlurRegion, canvasBlurRegion, shadowCanvasCpu } from './glBlur.js?ver=8.2.0';
+import {
+  normalizeSwapMorphFields,
+  clipUsesSwapMorph,
+  evaluateSwapMorph,
+  getMorphPlan,
+  plainSideOf,
+  clampToNode,
+  renderMorph,
+  getMorphField,
+  hasMorphField,
+  clearMorphImageCaches,
+} from './assetMorph.js?ver=8.2.0';
+import { clearDyeCache, clipUsesDye, dyeCacheState, getDyedDrawable } from './partDye.js?ver=8.2.0';
 
 // v8.1.0: ステージ (キャンバス) サイズはプロジェクトの属性になった。
 // 既定は従来どおり 720x1280。モジュール状態として保持し、読み込み・
@@ -71,6 +86,10 @@ export const TRANSITIONS = [
   { id: 'flash', label: 'Flash' },
   { id: 'shake', label: 'Shake' },
   { id: 'glitch', label: 'Glitch' },
+  // v8.1.6: 幾何学ワイプ（ラベルは日本語で持ち、en/zh/ko は i18n 辞書で訳す）
+  { id: 'wipeDiagonal', label: '斜めワイプ' },
+  { id: 'irisCircle', label: '円形アイリス' },
+  { id: 'wipeDots', label: 'ドットワイプ' },
 ];
 
 export const TEXT_ANIMATIONS = [
@@ -179,6 +198,99 @@ export function normalizeFrameStyle(raw) {
   };
 }
 
+// v8.1.3: すりガラス（背景ぼかし）。クリップの背後にその時点で描かれている
+// 下層をぼかしてから自クリップを描く。filters とは別の任意項目で、
+// { px: 0〜40, tint: 0〜100 }（tint は乳白ティントの強さ %）。
+// px が 0 以下なら未使用として null（保存時に項目ごと落ち、未使用
+// プロジェクトの保存バイトは v8.1.2 と一致する。frameStyle と同じ流儀）。
+export const BACKDROP_BLUR_DEFAULTS = { px: 0, tint: 40 };
+
+export function normalizeBackdropBlur(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const px = clampFrameNum(raw.px, 0, 40, 0);
+  if (!(px > 0)) return null;
+  return {
+    px: Math.round(px * 10) / 10,
+    tint: Math.round(clampFrameNum(raw.tint, 0, 100, BACKDROP_BLUR_DEFAULTS.tint)),
+  };
+}
+
+export function backdropBlurHasEffect(bb) {
+  return Boolean(bb && typeof bb === 'object' && (Number(bb.px) || 0) > 0);
+}
+
+// v8.1.6: posterizeFps（コマ落とし）。クリップの任意項目で、KF補間・
+// トランジション進行の評価時刻を 1/fps 秒の格子に量子化する。
+// 未設定・不正値（1〜60 の範囲外）は null（= 従来動作、保存時に項目ごと落ちる）。
+export function normalizePosterizeFps(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  const r = Math.round(n);
+  return r >= 1 && r <= 60 ? r : null;
+}
+
+// v8.1.6: posterizeFps が設定されたクリップの評価時刻。
+// クリップ開始を原点に floor で量子化する（開始直後は開始時刻そのもの）。
+export function posterizeClipTime(clip, currentTime) {
+  const fps = normalizePosterizeFps(clip?.posterizeFps);
+  if (!fps) return currentTime;
+  const start = Number(clip?.startTime) || 0;
+  const local = Math.max(0, Number(currentTime) - start);
+  return start + Math.floor(local * fps) / fps;
+}
+
+// v8.1.6: beatMod（拍連動モディファイア）。プロジェクトの bpm / beatOffset に
+// 同期して transform を揺らすクリップの任意項目。
+//   type: 'bounce'（拍ごとに上下）| 'pulse'（拍ごとに拡縮）| 'spin'（拍ごとに回転を累積）
+//   amount: bounce=px（0〜400、既定24）/ pulse=%（0〜200、既定20）/ spin=度/拍（-720〜720、既定90）
+//   perBeat: 何拍で1周期（または1回分）か（1〜16、既定1）
+// 未設定・type 不正は null（保存時に項目ごと落ちる）。
+export const BEAT_MOD_TYPES = ['bounce', 'pulse', 'spin'];
+export const BEAT_MOD_DEFAULT_AMOUNT = { bounce: 24, pulse: 20, spin: 90 };
+export function normalizeBeatMod(value) {
+  if (!value || typeof value !== 'object') return null;
+  const type = BEAT_MOD_TYPES.includes(value.type) ? value.type : null;
+  if (!type) return null;
+  const defAmount = BEAT_MOD_DEFAULT_AMOUNT[type];
+  let amount = Number(value.amount);
+  if (!Number.isFinite(amount)) amount = defAmount;
+  amount =
+    type === 'spin'
+      ? Math.max(-720, Math.min(720, amount))
+      : Math.max(0, Math.min(type === 'bounce' ? 400 : 200, amount));
+  let perBeat = Number(value.perBeat);
+  if (!Number.isFinite(perBeat) || perBeat <= 0) perBeat = 1;
+  perBeat = Math.max(1, Math.min(16, Math.round(perBeat)));
+  return { type, amount, perBeat };
+}
+
+// v8.1.6: 描画時の拍コンテキスト（bpm / beatOffset）。renderStageFrame の
+// 引数で渡されない呼び出し（サムネイル等）向けのモジュール状態で、
+// プレビュー／書き出しの本経路は引数で明示的に渡す。
+let renderBeatContext = { bpm: 128, beatOffset: 0 };
+export function setRenderBeatContext(bpm, beatOffset) {
+  const b = Number(bpm);
+  const o = Number(beatOffset);
+  renderBeatContext = {
+    bpm: Number.isFinite(b) && b > 0 ? b : 128,
+    beatOffset: Number.isFinite(o) ? o : 0,
+  };
+}
+export function getRenderBeatContext() {
+  return renderBeatContext;
+}
+
+// v8.1.7: プロジェクト定義テキストエフェクトセットの描画コンテキスト。
+// 本経路は renderStageFrame の effectSets 引数で明示的に渡し、
+// 補助経路（サムネイル等）はこのモジュール状態にフォールバックする。
+export function setRenderEffectSets(sets) {
+  return setAudioRenderEffectSets(sets);
+}
+export { getRenderEffectSets };
+export const setRenderTextEffectSets = setRenderEffectSets;
+export const getRenderTextEffectSets = getRenderEffectSets;
+
 // 効果が1つでもあるか（全て既定＝枠0・影なし・角丸0なら保存時に項目ごと落とす）
 export function frameStyleHasEffect(fs) {
   if (!fs || typeof fs !== 'object') return false;
@@ -255,6 +367,68 @@ export function drawFrameStyleShadow(ctx, drawW, drawH, fs) {
     }
   }
   ctx.drawImage(scratch, dx, dy, sw, sh);
+}
+
+// v8.1.3: すりガラス（背景ぼかし）の描画。呼び出し時点で ctx にはクリップの
+// ローカル変換（中心原点・drawW×drawH）が適用済みで、このクリップ自身の
+// 画素はまだ何も描かれていない前提。下層は ctx.canvas の現在内容から
+// ローカル矩形ぶんを切り出し、ぼかし基盤（影と同じ backend 選択）で
+// ぼかして、クリップ形状（角丸含む）でクリップして戻し、乳白ティントを
+// 重ねる。本体（frameStyle の影・内容・枠線）はこの後に通常どおり描かれる。
+export function drawBackdropBlur(ctx, drawW, drawH, bb, radius = 0) {
+  const blurStage = Math.max(0, Number(bb?.px) || 0);
+  if (!(blurStage > 0) || !ctx || !ctx.canvas || typeof ctx.getTransform !== 'function') return;
+  const srcCanvas = ctx.canvas;
+  const m = ctx.getTransform();
+  const devScale = Math.max(0.05, (Math.hypot(m.a, m.b) + Math.hypot(m.c, m.d)) / 2);
+  const blurDev = blurStage * devScale;
+  const padDev = Math.ceil(blurDev * 2) + 2;
+  const hw = drawW / 2;
+  const hh = drawH / 2;
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const [px, py] of [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]]) {
+    const X = m.a * px + m.c * py + m.e;
+    const Y = m.b * px + m.d * py + m.f;
+    if (X < x0) x0 = X;
+    if (X > x1) x1 = X;
+    if (Y < y0) y0 = Y;
+    if (Y > y1) y1 = Y;
+  }
+  const rx = Math.max(0, Math.floor(x0 - padDev));
+  const ry = Math.max(0, Math.floor(y0 - padDev));
+  const rx1 = Math.min(srcCanvas.width, Math.ceil(x1 + padDev));
+  const ry1 = Math.min(srcCanvas.height, Math.ceil(y1 + padDev));
+  const rw = rx1 - rx;
+  const rh = ry1 - ry;
+  if (rw <= 0 || rh <= 0) return;
+  // 下層スナップショット（デバイスpx）
+  const snap = getFxScratch('content', rw, rh);
+  const snapCtx = snap.getContext('2d');
+  resetFxCtx(snapCtx, rw, rh);
+  snapCtx.drawImage(srcCanvas, rx, ry, rw, rh, 0, 0, rw, rh);
+  const blurred = blurCanvasCopy(snap, blurDev);
+  const alphaBefore = typeof ctx.globalAlpha === 'number' ? ctx.globalAlpha : 1;
+  // クリップ形状で切り取って戻す＋ティント
+  ctx.save();
+  traceRoundedRectPath(ctx, -hw, -hh, drawW, drawH, radius);
+  ctx.clip();
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = alphaBefore;
+  ctx.filter = 'none';
+  ctx.drawImage(blurred, rx, ry);
+  ctx.restore();
+  const tint = Math.max(0, Math.min(100, Number(bb.tint ?? BACKDROP_BLUR_DEFAULTS.tint) || 0));
+  if (tint > 0) {
+    ctx.fillStyle = `rgba(245, 248, 255, ${((tint / 100) * 0.45).toFixed(3)})`;
+    traceRoundedRectPath(ctx, -hw, -hh, drawW, drawH, radius);
+    ctx.fill();
+  }
+  ctx.restore();
 }
 
 export function renderProceduralShapeToContext(ctx, drawW, drawH, rawShapeStyle, { elapsed = 0, clipProgress = 0, audioLevel = 0 } = {}) {
@@ -513,7 +687,32 @@ export function normalizeZMode(mode) {
 
 // v6.16.0: キーフレーム評価の高速化（結果は従来と同一）
 // 既に時刻順に並んでいる配列はコピー・並べ替えをせずそのまま使う（並んでいない場合だけ従来どおり並べ替え）
+// Export-only session cache. Preview remains live-editable.
+let exportSession = null;
+export function createExportRenderSession(clips) {
+  return { clips, anyRigZ: clips.some(isRigZOrderEnabled), clipById: new Map(clips.map(c => [c.id, c])),
+    sorted: new WeakMap(), subsets: new WeakMap(), effects: new WeakMap() };
+}
+function exportKeyframes(clip, key, predicate) {
+  const source = clip?.keyframes;
+  if (!Array.isArray(source)) return [];
+  if (!exportSession) return source.filter(predicate);
+  let fields = exportSession.subsets.get(source);
+  if (!fields) exportSession.subsets.set(source, fields = new Map());
+  if (!fields.has(key)) fields.set(key, source.filter(predicate));
+  return fields.get(key);
+}
+function normalizedExportEffects(raw) {
+  if (!exportSession || !raw || typeof raw !== 'object') return normalizeEffectSets(raw);
+  if (!exportSession.effects.has(raw)) exportSession.effects.set(raw, normalizeEffectSets(raw));
+  return exportSession.effects.get(raw);
+}
 function kfSorted(kfs) {
+  if (!exportSession) return kfSortedRaw(kfs);
+  if (!exportSession.sorted.has(kfs)) exportSession.sorted.set(kfs, kfSortedRaw(kfs));
+  return exportSession.sorted.get(kfs);
+}
+function kfSortedRaw(kfs) {
   for (let i = 1; i < kfs.length; i++) {
     if (kfs[i].time < kfs[i - 1].time) return [...kfs].sort((a, b) => a.time - b.time);
   }
@@ -543,9 +742,7 @@ let frameTransformCache = null;
 
 export function evaluateClipZMode(clip, currentTime) {
   const defaultMode = normalizeZMode(clip?.zMode);
-  const kfs = Array.isArray(clip?.keyframes)
-    ? clip.keyframes.filter((k) => k && k.zIndex !== undefined && k.zIndex !== null && !Number.isNaN(Number(k.zIndex)))
-    : [];
+  const kfs = exportKeyframes(clip, 'z', (k) => k && k.zIndex !== undefined && k.zIndex !== null && !Number.isNaN(Number(k.zIndex)));
   if (kfs.length === 0) return defaultMode;
 
   const sorted = kfSorted(kfs);
@@ -631,7 +828,7 @@ export function makeRenderOrderComparator(clips, currentTime, clipByIdIn = null)
     return z;
   };
   const list = clips || [];
-  const anyRigZ = list.some(isRigZOrderEnabled);
+  const anyRigZ = exportSession?.clips === clips ? exportSession.anyRigZ : list.some(isRigZOrderEnabled);
   if (!anyRigZ) {
     const cmp = (a, b) => zOf(a) - zOf(b) || a.lane - b.lane || a.startTime - b.startTime;
     cmp.keyOnly = (a, b) => zOf(a) - zOf(b);
@@ -659,9 +856,7 @@ export function makeRenderOrderComparator(clips, currentTime, clipByIdIn = null)
 export function evaluateClipZIndex(clip, currentTime) {
   const baseZ = getClipZIndex(clip);
   const defaultMode = normalizeZMode(clip?.zMode);
-  const kfs = Array.isArray(clip?.keyframes)
-    ? clip.keyframes.filter((k) => k && k.zIndex !== undefined && k.zIndex !== null && !Number.isNaN(Number(k.zIndex)))
-    : [];
+  const kfs = exportKeyframes(clip, 'z', (k) => k && k.zIndex !== undefined && k.zIndex !== null && !Number.isNaN(Number(k.zIndex)));
   if (kfs.length === 0) return baseZ;
 
   const sorted = kfSorted(kfs);
@@ -757,7 +952,8 @@ function evaluateClipTransformRaw(clip, currentTime) {
   if (!kfs || kfs.length === 0) return base;
 
   const sorted = kfSorted(kfs);
-  const relT = currentTime - clip.startTime;
+  // v8.1.6: posterizeFps 設定時は KF 評価時刻を量子化する（コマ落とし）
+  const relT = posterizeClipTime(clip, currentTime) - clip.startTime;
 
   if (relT <= sorted[0].time) {
     return {
@@ -823,6 +1019,57 @@ function evaluateClipTransformRaw(clip, currentTime) {
 }
 
 
+// v8.1.3: ピクセル処理フィルター群（grayscale / sepia / invert / temperature /
+// vignette / pixelate / glow / posterize / grain）。ctx.filter 任せにせず
+// ピクセル処理で実現するため iPhone Safari でも効く。いずれも既定値のときは
+// キー自体を出さない（normalizeMask の feather と同じ流儀）ので、未使用
+// プロジェクトの保存バイトは v8.1.2 と一致する。
+export const PIXEL_FILTER_KEYS = [
+  'grayscale',
+  'sepia',
+  'invert',
+  'temperature',
+  'vignette',
+  'pixelate',
+  'glow',
+  'posterize',
+  'grain',
+];
+
+function clampPixelFilterValue(key, v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 0;
+  switch (key) {
+    case 'temperature':
+      return Math.max(-100, Math.min(100, n));
+    case 'pixelate':
+      return Math.max(0, Math.min(40, n));
+    case 'posterize': {
+      const r = Math.round(n);
+      return r >= 2 ? Math.min(16, r) : 0;
+    }
+    default:
+      return Math.max(0, Math.min(100, n));
+  }
+}
+
+/** 新フィルター分だけを、既定値でない項目に限って取り出す（無ければ空オブジェクト）。 */
+export function pickPixelFilters(f) {
+  const src = f && typeof f === 'object' ? f : {};
+  const out = {};
+  for (const k of PIXEL_FILTER_KEYS) {
+    if (src[k] === undefined || src[k] === null) continue;
+    const v = clampPixelFilterValue(k, src[k]);
+    if (v !== 0) out[k] = v;
+  }
+  return out;
+}
+
+/** 新フィルターが1つでも効いているか。 */
+export function hasPixelFilters(f) {
+  return Object.keys(pickPixelFilters(f)).length > 0;
+}
+
 export function normalizeFilters(flt) {
   const f = flt && typeof flt === 'object' ? flt : {};
   const rawSilCol = String(f.silhouetteColor || '').trim();
@@ -838,6 +1085,8 @@ export function normalizeFilters(flt) {
     waveFreq: Math.max(1, Math.min(30, Number(f.waveFreq ?? 8) || 8)),
     silhouetteColor: /^#[0-9a-fA-F]{6}$/.test(rawSilCol) ? rawSilCol.toLowerCase() : '#000000',
     silhouetteStrength: Math.max(0, Math.min(100, Number(f.silhouetteStrength ?? 0) || 0)),
+    // v8.1.3: 新フィルターは既定値でない項目だけが残る（バイト同一の担保）
+    ...pickPixelFilters(f),
   };
 }
 
@@ -847,13 +1096,12 @@ export function normalizeFilters(flt) {
  */
 export function evaluateClipFilters(clip, currentTime) {
   const base = normalizeFilters(clip?.filters);
-  const kfs = Array.isArray(clip?.keyframes)
-    ? clip.keyframes.filter((k) => k && k.filters && typeof k.filters === 'object')
-    : [];
+  const kfs = exportKeyframes(clip, 'filters', (k) => k && k.filters && typeof k.filters === 'object');
   if (kfs.length === 0) return base;
 
   const sorted = kfSorted(kfs);
-  const relT = currentTime - clip.startTime;
+  // v8.1.6: posterizeFps 設定時はフィルターKFの評価時刻も量子化する
+  const relT = posterizeClipTime(clip, currentTime) - clip.startTime;
 
   if (relT <= sorted[0].time) {
     return normalizeFilters(sorted[0].filters);
@@ -887,7 +1135,7 @@ export function evaluateClipFilters(clip, currentTime) {
           : s0 > 0.01
           ? f0.silhouetteColor
           : f1.silhouetteColor;
-      return {
+      const interpolated = {
         brightness: f0.brightness + (f1.brightness - f0.brightness) * t,
         contrast: f0.contrast + (f1.contrast - f0.contrast) * t,
         saturate: f0.saturate + (f1.saturate - f0.saturate) * t,
@@ -900,6 +1148,14 @@ export function evaluateClipFilters(clip, currentTime) {
         silhouetteColor: silCol,
         silhouetteStrength: s0 + (s1 - s0) * t,
       };
+      // v8.1.3: 新フィルターも KF 補間する。どちらかの端点で効いている
+      // 項目だけを補間結果に含める（両端とも既定ならキーを出さない）。
+      for (const k of PIXEL_FILTER_KEYS) {
+        const a = Number(f0[k] ?? 0) || 0;
+        const b = Number(f1[k] ?? 0) || 0;
+        if (a !== 0 || b !== 0) interpolated[k] = clampPixelFilterValue(k, a + (b - a) * t);
+      }
+      return interpolated;
     }
   }
   return base;
@@ -931,9 +1187,7 @@ export function normalizeMask(mask) {
 
 export function evaluateClipMask(clip, currentTime) {
   const base = normalizeMask(clip?.mask);
-  const kfs = Array.isArray(clip?.keyframes)
-    ? clip.keyframes.filter((k) => k && k.mask && typeof k.mask === 'object')
-    : [];
+  const kfs = exportKeyframes(clip, 'mask', (k) => k && k.mask && typeof k.mask === 'object');
   if (kfs.length === 0) return base;
   const sorted = kfSorted(kfs);
   const relT = currentTime - clip.startTime;
@@ -1005,9 +1259,7 @@ export function normalizeColorKeys(list) {
  */
 export function evaluateClipColorKeys(clip, currentTime) {
   const baseKeys = normalizeColorKeys(clip?.colorKeys);
-  const kfs = Array.isArray(clip?.keyframes)
-    ? clip.keyframes.filter((k) => Array.isArray(k.colorKeys))
-    : [];
+  const kfs = exportKeyframes(clip, 'colorKeys', (k) => Array.isArray(k.colorKeys));
   if (kfs.length === 0) return baseKeys;
 
   const sorted = kfSorted(kfs);
@@ -1094,6 +1346,18 @@ const clipTextBitmapCache = new WeakMap();
 // バッキングを即座に返し、クリップへの参照は WeakRef にして
 // プロジェクト切替後もエントリが素材・クリップを掴み続けない。
 const TEXT_BITMAP_CACHE_MAX_PIXELS = 4 * 1024 * 1024;
+
+// v8.1.12: 追い出したキャンバス（1×1 へ縮めて画素メモリは返済み）の使い回し。
+// 作っては捨てると、画素を返していてもキャンバス本体と 2D コンテキストの回収が
+// GC 待ちになり、iPhone Safari では回収が追いつかない。捨てずに次の確保で使う。
+const SPARE_CANVAS_MAX = 24;
+const spareCanvases = [];
+function takeSpareCanvas() {
+  return spareCanvases.pop() || createScratchCanvas();
+}
+function giveSpareCanvas(canvas) {
+  if (canvas && spareCanvases.length < SPARE_CANVAS_MAX) spareCanvases.push(canvas);
+}
 const textBitmapCacheLru = new Map(); // entry -> true（挿入順＝古い順）
 let textBitmapCachePixels = 0;
 
@@ -1101,6 +1365,7 @@ function releaseTextBitmapCanvas(canvas) {
   try {
     canvas.width = 1;
     canvas.height = 1;
+    giveSpareCanvas(canvas);
   } catch (_) {}
 }
 function removeTextBitmapCacheEntry(entry, { release = false } = {}) {
@@ -1128,6 +1393,7 @@ function trackTextBitmapCacheEntry(clip, entry) {
     textBitmapCacheLru.set(entry, true);
     textBitmapCachePixels += pixels;
   }
+  entry.lastFrame = downscaleFrameSerial;
   while (textBitmapCachePixels > TEXT_BITMAP_CACHE_MAX_PIXELS) {
     let victim = null;
     for (const e of textBitmapCacheLru.keys()) {
@@ -1135,6 +1401,12 @@ function trackTextBitmapCacheEntry(clip, entry) {
         victim = e;
         break;
       }
+    }
+    // v8.1.12: いちばん古い物まで直近の描画で使っている＝同時に出ている文字だけで
+    // 上限を超えている。古い順に捨てると毎フレーム全部作り直しになるので、
+    // 新しい側を1枠だけ入れ替えに使い、残りは保つ（縮小キャッシュと同じ考え方）。
+    if (victim && downscaleFrameSerial - (victim.lastFrame || 0) < DOWNSCALE_PROTECT_FRAMES) {
+      for (const e of textBitmapCacheLru.keys()) if (e !== entry) victim = e;
     }
     if (!victim) break;
     removeTextBitmapCacheEntry(victim, { release: true });
@@ -1144,6 +1416,7 @@ function touchTextBitmapCacheEntry(entry) {
   if (!textBitmapCacheLru.has(entry)) return;
   textBitmapCacheLru.delete(entry);
   textBitmapCacheLru.set(entry, true);
+  entry.lastFrame = downscaleFrameSerial; // v8.1.12
 }
 function pruneDeadTextBitmapEntries() {
   for (const entry of [...textBitmapCacheLru.keys()]) {
@@ -1167,12 +1440,14 @@ export function clearTextBitmapCache() {
 
 function getSourceImageData(srcCanvas) {
   const cached = sourcePixelCache.get(srcCanvas);
-  if (cached && cached.width === srcCanvas.width && cached.height === srcCanvas.height) {
+  // v8.1.12: 絵の入れ直し（canvasGuard.js）で版数が進んだら読み直す
+  const version = srcCanvas.__vsContentVersion || 0;
+  if (cached && cached.width === srcCanvas.width && cached.height === srcCanvas.height && cached.version === version) {
     return cached;
   }
   const sCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
   const imgData = sCtx.getImageData(0, 0, srcCanvas.width, srcCanvas.height);
-  const entry = { width: srcCanvas.width, height: srcCanvas.height, data: imgData.data };
+  const entry = { width: srcCanvas.width, height: srcCanvas.height, data: imgData.data, version };
   sourcePixelCache.set(srcCanvas, entry);
   return entry;
 }
@@ -1238,6 +1513,36 @@ function getDownscaleScratch(which) {
 // exporter.js が clearDownscaleCache() で全解放する。
 const DOWNSCALE_CACHE_MAX_ENTRIES = 128;
 const DOWNSCALE_CACHE_MAX_PIXELS = 4 * 1024 * 1024;
+// v8.1.12: 「場面の必要量が上限を超えると、毎フレーム全部を追い出して全部作り直す」
+// 空回りを止める。LRU は1フレームの使用順が一定（描画順）なので、必要量が上限を
+// 少しでも超えると、使う直前の物から順に追い出されて命中率が 0 になる。182秒・
+// 1278クリップの実プロジェクトでは、同時に出る明かりの絵がそろう所（iPhone 相当の
+// 幅 392px のプレビューで再生 約19秒から）で、30fps 換算 1秒あたり約1,600枚・
+// 約450MiB分のキャンバスを作っては捨てていた。直近 DOWNSCALE_PROTECT_FRAMES 回の描画で使った物は
+// 追い出さず、入りきらない分だけを使い回しの作業キャンバスで縮小する（保持しない）。
+// 上限（4M px）と縮小の手順は同じなので、描かれる画素は変わらない。
+const DOWNSCALE_PROTECT_FRAMES = 4; // プレビューと全画面チェックが交互に描いても守れる回数
+let downscaleFrameSerial = 0;
+const DOWNSCALE_TRANSIENT_MAX = 6;
+const DOWNSCALE_TRANSIENT_MAX_PIXELS = 2 * 1024 * 1024;
+const downscaleTransient = []; // 使い回しの作業キャンバス（古い順）
+function takeTransientDownCanvas(w, h) {
+  let i = downscaleTransient.findIndex((c) => c.width === w && c.height === h);
+  if (i < 0 && downscaleTransient.length >= DOWNSCALE_TRANSIENT_MAX) i = 0;
+  const canvas = i >= 0 ? downscaleTransient.splice(i, 1)[0] : takeSpareCanvas();
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  downscaleTransient.push(canvas);
+  let px = downscaleTransient.reduce((sum, c) => sum + c.width * c.height, 0);
+  while (px > DOWNSCALE_TRANSIENT_MAX_PIXELS && downscaleTransient.length > 1) {
+    const old = downscaleTransient.shift();
+    px -= old.width * old.height;
+    releaseDownscaleCanvas(old);
+  }
+  return canvas;
+}
 const downscaleCacheByDrawable = new WeakMap(); // drawable -> Map<bucketKey, entry>
 const downscaleCacheLru = new Map(); // entry -> true（挿入順＝古い順）
 let downscaleCachePixels = 0;
@@ -1265,6 +1570,7 @@ function releaseDownscaleCanvas(canvas) {
   try {
     canvas.width = 1;
     canvas.height = 1;
+    giveSpareCanvas(canvas);
   } catch (_) {}
 }
 function removeDownscaleCacheEntry(entry, { release = false } = {}) {
@@ -1286,18 +1592,39 @@ function pruneDeadDownscaleEntries() {
 // テスト・診断用：現在のキャッシュ保持量。
 export function getDownscaleCacheStats() {
   pruneDeadDownscaleEntries();
-  return { entries: downscaleCacheLru.size, pixels: downscaleCachePixels };
+  return {
+    entries: downscaleCacheLru.size,
+    pixels: downscaleCachePixels,
+    transientPixels: downscaleTransient.reduce((sum, c) => sum + c.width * c.height, 0), // v8.1.12
+  };
 }
 // v7.0.17: キャッシュを全解放する。書き出しの最終結合（過去に実機が
 // 落ちたメモリピークのフェーズ）の直前に exporter.js が呼ぶ。結合後は
 // プレビューで必要になった素材から作り直される（1フレームだけ従来の
 // 段階縮小コストが戻る）。
 export function clearDownscaleCache() {
+  clearDyeCache(); // v8.2.0: 染めた絵も同じく手放す
+  clearMorphImageCaches(); // v8.1.13: 変形の途中の絵も、書き出しの結合ピークに乗せない
   for (const entry of [...downscaleCacheLru.keys()]) {
     entry.cleared = true;
     removeDownscaleCacheEntry(entry, { release: true });
   }
   downscaleCachePixels = 0;
+  while (downscaleTransient.length > 0) releaseDownscaleCanvas(downscaleTransient.pop());
+}
+// v8.1.12: 描画側が持つ「絵の写し」を全部捨てる。iPhone Safari が裏でキャンバスの
+// 中身を手放したとき、素材だけ入れ直しても写しが空のままだと絵が戻らないため、
+// canvasGuard.js の入れ直しの後に呼ぶ。
+export function clearRendererImageCaches() {
+  clearDownscaleCache();
+  clearTextBitmapCache();
+  while (rasterEffectCacheQueue.length > 0) {
+    const e = rasterEffectCacheQueue.pop();
+    e.byKey.delete(e.key);
+  }
+  rasterEffectCacheEntries = 0;
+  rasterEffectCachePixels = 0;
+  if (sharedVideoKeyOutEntry) sharedVideoKeyOutEntry.lastDrawable = null;
 }
 // drawable を (devW, devH) 向けに段階縮小したキャンバスを返す（キャッシュ付き）。
 // 段数が不要（倍率 ≦ 2）なら null を返す。
@@ -1322,11 +1649,27 @@ function getSteppedDownCanvas(drawable, srcW, srcH, devW, devH) {
   ) {
     downscaleCacheLru.delete(existing);
     downscaleCacheLru.set(existing, true);
+    existing.lastFrame = downscaleFrameSerial;
     return existing.canvas;
   }
   pruneDeadDownscaleEntries();
-  const canvas = existing?.canvas || createScratchCanvas();
-  if (existing) removeDownscaleCacheEntry(existing);
+  if (existing) removeDownscaleCacheEntry(existing, { release: true });
+  // v8.1.12: 先に場所を空ける。直近の描画で使った物しか残っていなければ保持を諦める。
+  const pixels = w * h;
+  while (
+    downscaleCacheLru.size > 0 &&
+    (downscaleCacheLru.size + 1 > DOWNSCALE_CACHE_MAX_ENTRIES ||
+      downscaleCachePixels + pixels > DOWNSCALE_CACHE_MAX_PIXELS)
+  ) {
+    const oldest = downscaleCacheLru.keys().next().value;
+    if (downscaleFrameSerial - oldest.lastFrame < DOWNSCALE_PROTECT_FRAMES) break;
+    removeDownscaleCacheEntry(oldest, { release: true });
+  }
+  const keep =
+    downscaleCacheLru.size === 0 ||
+    (downscaleCacheLru.size + 1 <= DOWNSCALE_CACHE_MAX_ENTRIES &&
+      downscaleCachePixels + pixels <= DOWNSCALE_CACHE_MAX_PIXELS);
+  const canvas = keep ? takeSpareCanvas() : takeTransientDownCanvas(w, h);
   // 段階縮小して保持用キャンバスへ焼く（中間段は従来どおり共有スクラッチ）。
   let cur = drawable;
   let curW = srcW;
@@ -1354,23 +1697,24 @@ function getSteppedDownCanvas(drawable, srcW, srcH, devW, devH) {
     curW = nw;
     curH = nh;
   }
-  const entry = { drawableRef: weakRefTo(drawable), bucketKey, canvas, srcW, srcH, version, pixels: w * h };
+  if (!keep) return canvas;
+  const entry = {
+    drawableRef: weakRefTo(drawable),
+    bucketKey,
+    canvas,
+    srcW,
+    srcH,
+    version,
+    pixels,
+    lastFrame: downscaleFrameSerial,
+  };
   if (!byBucket) {
     byBucket = new Map();
     downscaleCacheByDrawable.set(drawable, byBucket);
   }
   byBucket.set(bucketKey, entry);
   downscaleCacheLru.set(entry, true);
-  downscaleCachePixels += entry.pixels;
-  while (
-    (downscaleCacheLru.size > DOWNSCALE_CACHE_MAX_ENTRIES ||
-      downscaleCachePixels > DOWNSCALE_CACHE_MAX_PIXELS) &&
-    downscaleCacheLru.size > 1
-  ) {
-    const oldest = downscaleCacheLru.keys().next().value;
-    if (!oldest || oldest === entry) break;
-    removeDownscaleCacheEntry(oldest, { release: true });
-  }
+  downscaleCachePixels += pixels;
   return canvas;
 }
 
@@ -1427,6 +1771,20 @@ export function drawDownscaledImageSmooth(ctx, drawable, targetW, targetH) {
   } catch (_) {}
 }
 
+// v8.2.0: 画像素材の「染める前の絵」に、指定色の透明化 → 染める（partDye.js）の順で掛けた絵を返す。
+// dye の無いクリップは従来どおり getColorKeyedCanvas の結果そのもの。
+function getClipImageDrawable(srcCanvas, colorKeys, clip) {
+  if (!clipUsesDye(clip)) return getColorKeyedCanvas(srcCanvas, colorKeys);
+  const keySig = (colorKeys || [])
+    .filter((k) => k.enabled && k.strength > 0.01)
+    .map((k) => `${k.color}:${Math.round(k.tolerance)}:${Math.round(k.strength)}`)
+    .join('|');
+  return (
+    getDyedDrawable(srcCanvas, clip.dye, () => getColorKeyedCanvas(srcCanvas, colorKeys), keySig, downscaleFrameSerial) ||
+    getColorKeyedCanvas(srcCanvas, colorKeys)
+  );
+}
+
 let sharedVideoKeySrcCanvas = null;
 let sharedVideoKeyOutEntry = null;
 
@@ -1449,6 +1807,7 @@ function getColorKeyedCanvas(srcDrawable, colorKeys) {
     if (
       entry &&
       entry.signature === signature &&
+      entry.srcVersion === (srcDrawable.__vsContentVersion || 0) &&
       entry.canvas.width === srcDrawable.width &&
       entry.canvas.height === srcDrawable.height
     ) {
@@ -1571,6 +1930,7 @@ function getColorKeyedCanvas(srcDrawable, colorKeys) {
 
   entry.ctx.putImageData(entry.outData, 0, 0);
   entry.signature = signature;
+  entry.srcVersion = srcDrawable.__vsContentVersion || 0;
   // v7.0.16: 同じ canvas オブジェクトへ画素を描き直したことを、段階縮小
   // キャッシュ（drawDownscaledImageSmooth 側）が検出して古い縮小結果を
   // 破棄できるよう、再描画のたびに版数を進める。
@@ -1602,9 +1962,20 @@ export function getVideoAssetFrameAt(asset, clip, elapsed, clipProgress) {
   return asset.frames[idx] || asset.canvas;
 }
 
-function computeClipRenderState({ clip, asset, effectiveTextStyle, effectiveShapeStyle = null, currentTime, width, height, audioLevel = 0 }) {
+// 素材の寸法 → 描画pxの倍率（v8.1.13 で切り出し。変形でつなぐ2枚の寸法も同じ式で求める）
+function clipFitScale(fitModeRaw, srcW, srcH, width, height) {
+  const fitMode = fitModeRaw || 'contain';
+  if (fitMode === 'native' || fitMode === 'none') return 1;
+  return fitMode === 'cover'
+    ? Math.max(width / srcW, height / srcH)
+    : Math.min((width * 0.85) / srcW, (height * 0.85) / srcH);
+}
+
+function computeClipRenderState({ clip, asset, effectiveTextStyle, effectiveShapeStyle = null, currentTime, width, height, audioLevel = 0, beatCtx = null }) {
   const transform = evaluateClipTransform(clip, currentTime);
-  const elapsed = currentTime - clip.startTime;
+  // v8.1.6: posterizeFps 設定時は経過時間・トランジション進行も量子化時刻で評価する
+  const evalTime = posterizeClipTime(clip, currentTime);
+  const elapsed = evalTime - clip.startTime;
   const clipDuration = Math.max(0.01, clip.endTime - clip.startTime);
   const clipProgress = Math.max(0, Math.min(1, elapsed / clipDuration));
   const remaining = clip.endTime - currentTime;
@@ -1631,12 +2002,7 @@ function computeClipRenderState({ clip, asset, effectiveTextStyle, effectiveShap
     ? Number(effectiveShapeStyle.height || STAGE_HEIGHT)
     : (asset.logicalHeight || asset.canvas?.height || STAGE_HEIGHT);
 
-  const fitMode = clip.fitMode || 'contain';
-  const fitScale = effectiveTextStyle || effectiveShapeStyle || fitMode === 'native' || fitMode === 'none'
-    ? 1
-    : fitMode === 'cover'
-    ? Math.max(width / srcW, height / srcH)
-    : Math.min((width * 0.85) / srcW, (height * 0.85) / srcH);
+  const fitScale = effectiveTextStyle || effectiveShapeStyle ? 1 : clipFitScale(clip.fitMode, srcW, srcH, width, height);
   const drawW = srcW * fitScale;
   const drawH = srcH * fitScale;
 
@@ -1726,6 +2092,27 @@ function computeClipRenderState({ clip, asset, effectiveTextStyle, effectiveShap
       break;
   }
 
+  // v8.1.6: beatMod（拍連動モディファイア）。bounce / pulse はプロジェクトの
+  // 拍グリッド（bpm / beatOffset）に位相同期し、spin はクリップ開始からの
+  // 経過拍数で回転を累積する。すべて決定的で、プレビューと書き出しで一致する。
+  const beatMod = normalizeBeatMod(clip.beatMod);
+  if (beatMod) {
+    const bpm = Math.max(1, Number(beatCtx?.bpm) || renderBeatContext.bpm);
+    const beatOffset = Number.isFinite(Number(beatCtx?.beatOffset)) ? Number(beatCtx.beatOffset) : renderBeatContext.beatOffset;
+    const beatsPerSec = bpm / 60;
+    if (beatMod.type === 'spin') {
+      rot += ((beatMod.amount * Math.PI) / 180) * ((elapsed * beatsPerSec) / beatMod.perBeat);
+    } else {
+      const gridBeats = Math.max(0, evalTime - beatOffset) * beatsPerSec;
+      const phase = (gridBeats / beatMod.perBeat) % 1;
+      if (beatMod.type === 'bounce') {
+        ty -= Math.sin(Math.PI * phase) * beatMod.amount;
+      } else if (beatMod.type === 'pulse') {
+        sc *= 1 + (beatMod.amount / 100) * (0.5 - 0.5 * Math.cos(2 * Math.PI * phase));
+      }
+    }
+  }
+
   return {
     transform,
     elapsed,
@@ -1760,7 +2147,10 @@ export function sampleClipColorAtStagePoint({
   height = STAGE_HEIGHT,
   audioLevel = 0,
 }) {
-  if (!clip || !asset?.canvas) return null;
+  if (!clip) return null;
+  // v8.1.12: 文字素材はキャンバスを持たないので、スポイトのときだけカードを描き起こす
+  if (asset && !asset.canvas && isTextCardItem(asset)) asset = { ...asset, canvas: getDeckItemCanvas(asset) };
+  if (!asset?.canvas) return null;
   const st = computeClipRenderState({
     clip,
     asset,
@@ -1907,6 +2297,7 @@ function getJointFeatherScratch(w, h) {
 // 親ピボット(px0,py0) → 子ピボット(cx,cy) を腕の向きとみなし、それに直交する方向で幅を測る。
 const jointCapRadiusCache = new WeakMap();
 const jointCapAlphaCache = new WeakMap();
+const jointCapAlphaVersion = new WeakMap(); // v8.1.12
 function measureJointCapRadius(srcCanvas, drawW, drawH, cx, cy, px0, py0) {
   const fallback = Math.max(2, Math.min(drawW, drawH) * 0.08);
   if (!srcCanvas || !srcCanvas.width || !srcCanvas.height) return fallback;
@@ -1931,14 +2322,16 @@ function measureJointCapRadius(srcCanvas, drawW, drawH, cx, cy, px0, py0) {
     byKey = new Map();
     jointCapRadiusCache.set(srcCanvas, byKey);
   }
-  const key = `${Math.round(ix)},${Math.round(iy)},${nx.toFixed(2)},${ny.toFixed(2)},${sx.toFixed(3)}`;
+  const srcVersion = srcCanvas.__vsContentVersion || 0; // v8.1.12: 絵の入れ直し後は測り直す
+  const key = `${Math.round(ix)},${Math.round(iy)},${nx.toFixed(2)},${ny.toFixed(2)},${sx.toFixed(3)},${srcVersion}`;
   if (byKey.size > 512) byKey.clear();
   if (byKey.has(key)) return byKey.get(key);
   let result = fallback;
   try {
     if (typeof srcCanvas.getContext === 'function') {
       let data = jointCapAlphaCache.get(srcCanvas);
-      if (!data || data.length !== cw * ch * 4) {
+      if (!data || data.length !== cw * ch * 4 || jointCapAlphaVersion.get(srcCanvas) !== srcVersion) {
+        jointCapAlphaVersion.set(srcCanvas, srcVersion);
         data = srcCanvas.getContext('2d').getImageData(0, 0, cw, ch).data;
         jointCapAlphaCache.set(srcCanvas, data);
       }
@@ -2109,6 +2502,77 @@ function applyClipMaskPath(ctx, drawW, drawH, mask) {
   if (angRad) ctx.rotate(-angRad);
 }
 
+// v8.1.6: 幾何学ワイプ。クリップのローカル座標系（中心原点、drawW×drawH）で
+// 進行度 p（0〜1、inEase 済み）に応じた可視領域のパスを作って clip する。
+export const WIPE_TRANSITION_IDS = ['wipeDiagonal', 'irisCircle', 'wipeDots'];
+export function isWipeTransition(id) {
+  return WIPE_TRANSITION_IDS.includes(id);
+}
+
+export function applyWipeClipPath(ctx, drawW, drawH, transitionId, p) {
+  const prog = Math.max(0, Math.min(1, Number(p) || 0));
+  const halfW = drawW / 2;
+  const halfH = drawH / 2;
+  ctx.beginPath();
+  if (prog >= 1) {
+    ctx.rect(-halfW, -halfH, drawW, drawH);
+  } else if (transitionId === 'irisCircle') {
+    // 円形アイリス: 中心から対角半径まで広がる
+    const r = prog * 0.5 * Math.hypot(drawW, drawH);
+    if (r > 0.01) ctx.arc(0, 0, r, 0, Math.PI * 2);
+  } else if (transitionId === 'wipeDots') {
+    // ハーフトーン: 格子状の円が、左上→右下の遅延つきで大きくなる
+    const cell = Math.max(24, Math.min(drawW, drawH) / 12);
+    const cols = Math.max(1, Math.ceil(drawW / cell));
+    const rows = Math.max(1, Math.ceil(drawH / cell));
+    const maxDelay = 0.5;
+    for (let gy = 0; gy < rows; gy++) {
+      for (let gx = 0; gx < cols; gx++) {
+        const diag = (gx + gy) / Math.max(1, cols + rows - 2);
+        const local = Math.max(0, Math.min(1, (prog * (1 + maxDelay) - diag * maxDelay) / 1));
+        const r = local * cell * 0.75;
+        if (r <= 0.01) continue;
+        const cx = -halfW + (gx + 0.5) * (drawW / cols);
+        const cy = -halfH + (gy + 0.5) * (drawH / rows);
+        ctx.moveTo(cx + r, cy);
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      }
+    }
+  } else {
+    // wipeDiagonal: s = (u + v) が 2p 以下（u,v は 0〜1 正規化）の半平面で
+    // 矩形を切る（Sutherland–Hodgman、半平面は凸なので1パス）。左上から右下へ斜めに開く。
+    const sOf = (x, y) => (x + halfW) / drawW + (y + halfH) / drawH;
+    const limit = 2 * prog;
+    let poly = [
+      [-halfW, -halfH],
+      [halfW, -halfH],
+      [halfW, halfH],
+      [-halfW, halfH],
+    ];
+    const out = [];
+    for (let j = 0; j < poly.length; j++) {
+      const p0 = poly[j];
+      const p1 = poly[(j + 1) % poly.length];
+      const s0 = sOf(p0[0], p0[1]);
+      const s1 = sOf(p1[0], p1[1]);
+      const in0 = s0 <= limit;
+      const in1 = s1 <= limit;
+      if (in0 !== in1) {
+        const t = (limit - s0) / (s1 - s0 || 1e-9);
+        out.push([p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t]);
+      }
+      if (in1) out.push(p1);
+    }
+    poly = out;
+    if (poly.length >= 3) {
+      ctx.moveTo(poly[0][0], poly[0][1]);
+      for (let j = 1; j < poly.length; j++) ctx.lineTo(poly[j][0], poly[j][1]);
+      ctx.closePath();
+    }
+  }
+  ctx.clip();
+}
+
 
 // ==============================================================================
 // v6.0.0: Parent Rig Hierarchy, Asset Swaps, Auto-Blink & Auto-LipSync
@@ -2120,6 +2584,7 @@ export function normalizeAssetSwaps(list) {
     .map((s) => ({
       time: Math.max(0, Number(s.time)),
       assetId: String(s.assetId),
+      ...normalizeSwapMorphFields(s), // v8.1.13: morph（秒 / 0=カット）・morphTo（途中で止める）
     }))
     .sort((a, b) => a.time - b.time);
 }
@@ -2218,6 +2683,181 @@ export function resolveClipAssetId(clip, currentTime, audioLevel = 0) {
 }
 
 
+
+// ------------------------------------------------------------------
+// v8.1.13: 差分画像を変形でつなぐ（計算の本体は assetMorph.js）
+// ------------------------------------------------------------------
+const isMorphableAsset = (a) =>
+  Boolean(a && a.canvas && !a.isVideo && !a.isAudio && !a.isText && !a.textStyle && !a.shapeStyle && a.mediaType !== 'video' && a.mediaType !== 'midi');
+
+function morphLayerFor(clip, asset, currentTime) {
+  const w = asset.logicalWidth || asset.canvas.width;
+  const h = asset.logicalHeight || asset.canvas.height;
+  const k = clipFitScale(clip.fitMode, w, h, STAGE_WIDTH, STAGE_HEIGHT);
+  const dw = w * k;
+  const dh = h * k;
+  const ax = Math.max(-50, Math.min(50, Number(clip.anchorX ?? 0) || 0)) / 100;
+  const ay = Math.max(-50, Math.min(50, Number(clip.anchorY ?? 0) || 0)) / 100;
+  const keys = evaluateClipColorKeys(clip, currentTime);
+  return {
+    id: asset.id,
+    drawable: getClipImageDrawable(asset.canvas, keys, clip), // v8.2.0
+    base: asset.canvas,
+    geo: { x: -dw / 2 - ax * dw, y: -dh / 2 - ay * dh, w: dw, h: dh },
+    dw,
+    dh,
+  };
+}
+
+// クリップの子座標（軸原点）→ 親の座標（親の軸原点）
+function clipLocalMatrix(clip, currentTime) {
+  const t = evaluateClipTransform(clip, currentTime);
+  const r = (t.rotation * Math.PI) / 180;
+  const kx = Math.tan((Math.max(-75, Math.min(75, Number(t.skewX) || 0)) * Math.PI) / 180);
+  const ky = Math.tan((Math.max(-75, Math.min(75, Number(t.skewY) || 0)) * Math.PI) / 180);
+  const sx = t.scale * Math.max(0.1, Math.min(4, Number(t.scaleX ?? 1) || 1)) * (t.flipX ? -1 : 1);
+  const sy = t.scale * Math.max(0.1, Math.min(4, Number(t.scaleY ?? 1) || 1)) * (t.flipY ? -1 : 1);
+  const c = Math.cos(r);
+  const s = Math.sin(r);
+  return [(c - s * ky) * sx, (s + c * ky) * sx, (c * kx - s) * sy, (s * kx + c) * sy, t.x, t.y];
+}
+const mulMatrix = (m, n) => [
+  m[0] * n[0] + m[2] * n[1],
+  m[1] * n[0] + m[3] * n[1],
+  m[0] * n[2] + m[2] * n[3],
+  m[1] * n[2] + m[3] * n[3],
+  m[0] * n[4] + m[2] * n[5] + m[4],
+  m[1] * n[4] + m[3] * n[5] + m[5],
+];
+
+function morphStateAt(clip, currentTime) {
+  const t = posterizeClipTime(clip, currentTime);
+  const rel = Math.max(0, currentTime - (clip.startTime || 0));
+  const st = evaluateSwapMorph(clip, rel);
+  if (!st || t === currentTime) return st;
+  // コマ落とし中は、動きの始まりより前へは戻さずに量子化した時刻で進める
+  return evaluateSwapMorph(clip, Math.max(st.run.start, t - (clip.startTime || 0))) || st;
+}
+
+/**
+ * このクリップがいま描く絵。null=従来どおり1枚（resolveClipAssetId の結果）。
+ * { singleId } … 1枚だけだが、いつもと違う絵（親がまだ前の向きの途中にいる等）
+ * { assetA, assetB, m, w, parent } … 2枚の途中
+ */
+export function resolveClipMorph(clip, clipById, deckMap, currentTime, audioLevel = 0) {
+  if (!clip || clip.isRig || clip.textStyle || clip.shapeStyle || !Array.isArray(clip.assetSwaps) || clip.assetSwaps.length === 0) return null;
+  // 1) 親（先祖）が絵を変形でつないでいる最中なら、その進み具合に合わせる
+  if (clip.parentId && clipById && clip.swapMorph?.follow !== false) {
+    let p = clipById.get(clip.parentId);
+    for (let hop = 0; p && hop < 12; hop++) {
+      if (clipUsesSwapMorph(p)) {
+        const st = morphStateAt(p, currentTime);
+        if (st) {
+          const pStart = p.startTime || 0;
+          const pRel = currentTime - pStart;
+          const pick = (node) => resolveClipAssetId(clip, Math.max(clip.startTime || 0, pStart + clampToNode(node, pRel)), audioLevel);
+          const aId = pick(st.a);
+          const bId = pick(st.b);
+          if (aId === bId) return { singleId: bId };
+          const side = plainSideOf(st.m, st.wNew);
+          if (side) return { singleId: side === 'a' ? aId : bId };
+          const assetA = deckMap[aId];
+          const assetB = deckMap[bId];
+          if (!isMorphableAsset(assetA) || !isMorphableAsset(assetB)) return { singleId: st.wNew >= 0.5 ? bId : aId };
+          const pA = deckMap[st.a.assetId];
+          const pB = deckMap[st.b.assetId];
+          let parent = null;
+          if (isMorphableAsset(pA) && isMorphableAsset(pB)) {
+            let matrix = clipLocalMatrix(clip, currentTime);
+            for (let child = clipById.get(clip.parentId); child && child !== p; child = clipById.get(child.parentId)) {
+              matrix = mulMatrix(clipLocalMatrix(child, currentTime), matrix);
+            }
+            parent = {
+              layerA: morphLayerFor(p, pA, currentTime),
+              layerB: morphLayerFor(p, pB, currentTime),
+              m: st.m,
+              matrix,
+            };
+          }
+          return { assetA, assetB, m: st.m, w: st.wNew, parent };
+        }
+      }
+      p = p.parentId ? clipById.get(p.parentId) : null;
+    }
+  }
+  // 2) 自分の切替
+  if (!clipUsesSwapMorph(clip)) return null;
+  const st = morphStateAt(clip, currentTime);
+  if (!st) return null;
+  if (clip.autoLipSync?.enabled || clip.autoBlink?.enabled) {
+    // 自動口パク・自動まばたきが絵を決めている間は、そちらを優先する
+    const manual = resolveClipAssetId({ ...clip, autoLipSync: null, autoBlink: null }, currentTime, audioLevel);
+    if (resolveClipAssetId(clip, currentTime, audioLevel) !== manual) return null;
+  }
+  const side = plainSideOf(st.m, st.w);
+  if (side) return { singleId: side === 'a' ? st.a.assetId : st.b.assetId };
+  const assetA = deckMap[st.a.assetId];
+  const assetB = deckMap[st.b.assetId];
+  if (!isMorphableAsset(assetA) || !isMorphableAsset(assetB)) return null;
+  return { assetA, assetB, m: st.m, w: st.w, parent: null };
+}
+
+/**
+ * v8.2.0: 染める絵を、手が空いているときに1枚ずつ作っておく（再生中に初めて出た差分画像で
+ * 引っかかるのを避ける）。保持の上限に入る分だけ。残りがあれば true。
+ */
+export function prewarmDyedImages(clips, deckMap) {
+  for (const clip of clips || []) {
+    if (!clipUsesDye(clip) || clip.isRig || clip.textStyle || clip.shapeStyle) continue;
+    const assetIds = [
+      clip.assetId,
+      ...(Array.isArray(clip.assetSwaps) ? clip.assetSwaps.map((s) => s?.assetId) : []),
+      ...[clip.autoBlink, clip.autoLipSync].flatMap((a) => (a?.enabled ? [a.closedId, a.halfId, a.openId] : [])),
+    ];
+    for (const id of new Set(assetIds)) {
+      const asset = deckMap?.[id];
+      if (!isMorphableAsset(asset)) continue;
+      const state = dyeCacheState(asset.canvas, clip.dye);
+      if (state === 'full') return false;
+      if (state !== 'room') continue;
+      getClipImageDrawable(asset.canvas, evaluateClipColorKeys(clip, clip.startTime || 0), clip);
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 変形でつなぐ組の対応をあらかじめ計算する（最初の1回の引っかかりを避ける）。
+ * budgetMs を超えたら残り件数を返す。0 なら全部済み。
+ */
+export function prewarmMorphFields(clips, deckMap, budgetMs = 12) {
+  const t0 = Date.now();
+  let left = 0;
+  for (const clip of clips || []) {
+    const plan = getMorphPlan(clip);
+    if (!plan) continue;
+    const pairs = new Set();
+    for (const r of plan.runs) {
+      const list = r.segs.slice();
+      if (r.rest?.a && r.rest.m < 0.999) list.push(r.rest);
+      for (const s of list) {
+        const key = [s.a.assetId, s.b.assetId].sort().join('|');
+        if (pairs.has(key)) continue;
+        pairs.add(key);
+        const a = deckMap?.[s.a.assetId];
+        const b = deckMap?.[s.b.assetId];
+        if (a === b || !isMorphableAsset(a) || !isMorphableAsset(b)) continue;
+        const la = morphLayerFor(clip, a, clip.startTime || 0);
+        const lb = morphLayerFor(clip, b, clip.startTime || 0);
+        if (hasMorphField(la, lb)) continue;
+        if (Date.now() - t0 >= budgetMs) left++;
+        else getMorphField(la, lb);
+      }
+    }
+  }
+  return left;
+}
 
 export function normalizeAutoEyeSaccade(cfg) {
   if (!cfg || typeof cfg !== 'object') {
@@ -2530,6 +3170,557 @@ function blurShadowDraw(c, src, r, dx, dy, blurPx) {
   }
   c.drawImage(out.canvas, out.sx, out.sy, out.sw, out.sh, r.x + dx - out.pad, r.y + dy - out.pad, out.sw * out.scale, out.sh * out.scale);
 }
+// ==============================================================================
+// v8.1.3: クリップのピクセル処理フィルター（ctx.filter に頼らない経路）
+// ==============================================================================
+// iPhone Safari は ctx.filter の blur を無視するため、ぼかしを含む色調系
+// フィルターをクリップ描画サイズのオフスクリーンで処理する。プレビューも
+// 書き出しも同じ renderStageFrame を通るため、両経路で同じ絵になる。
+// 処理順は「pixelate → blur → 色調 (grayscale/sepia/invert/temperature) →
+// posterize → grain → vignette → glow (スクリーン合成で下に敷く)」で固定。
+// grain はフレーム番号をシードにした決定的ノイズなので、プレビューと
+// 書き出しで同じフレームは同じノイズになる。
+
+/**
+ * 色調系のピクセル演算（純関数・テスト可能）。data は RGBA の
+ * Uint8ClampedArray をインプレースで書き換える。アルファは変更しない
+ * （vignette は呼び出し側でグラデーション合成として別途処理する）。
+ */
+export function applyClipColorPixelOps(data, f, frameIndex = 0) {
+  const gray = Math.max(0, Math.min(100, Number(f?.grayscale ?? 0) || 0)) / 100;
+  const sepia = Math.max(0, Math.min(100, Number(f?.sepia ?? 0) || 0)) / 100;
+  const invert = Math.max(0, Math.min(100, Number(f?.invert ?? 0) || 0)) / 100;
+  const temp = Math.max(-100, Math.min(100, Number(f?.temperature ?? 0) || 0));
+  const posterizeRaw = Math.round(Number(f?.posterize ?? 0) || 0);
+  const levels = posterizeRaw >= 2 ? Math.min(16, posterizeRaw) : 0;
+  const grain = Math.max(0, Math.min(100, Number(f?.grain ?? 0) || 0));
+  if (gray <= 0 && sepia <= 0 && invert <= 0 && temp === 0 && levels === 0 && grain <= 0) return;
+  const tempR = temp * 0.28;
+  const tempG = temp * 0.06;
+  const tempB = -temp * 0.28;
+  const step = levels > 0 ? 255 / (levels - 1) : 0;
+  const grainAmp = grain * 1.27; // 100% で ±63.5
+  let seed = (Math.floor(Math.abs(frameIndex) || 0) * 2654435761) >>> 0;
+  for (let i = 0; i < data.length; i += 4) {
+    let r = data[i];
+    let g = data[i + 1];
+    let b = data[i + 2];
+    if (gray > 0) {
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      r += (lum - r) * gray;
+      g += (lum - g) * gray;
+      b += (lum - b) * gray;
+    }
+    if (sepia > 0) {
+      const sr = 0.393 * r + 0.769 * g + 0.189 * b;
+      const sg = 0.349 * r + 0.686 * g + 0.168 * b;
+      const sb = 0.272 * r + 0.534 * g + 0.131 * b;
+      r += (sr - r) * sepia;
+      g += (sg - g) * sepia;
+      b += (sb - b) * sepia;
+    }
+    if (invert > 0) {
+      r += (255 - r - r) * invert;
+      g += (255 - g - g) * invert;
+      b += (255 - b - b) * invert;
+    }
+    if (temp !== 0) {
+      r += tempR;
+      g += tempG;
+      b += tempB;
+    }
+    if (levels > 0) {
+      r = Math.round(r / step) * step;
+      g = Math.round(g / step) * step;
+      b = Math.round(b / step) * step;
+    }
+    if (grainAmp > 0) {
+      // xorshift32: 画素位置とフレーム番号から決定的に決まるノイズ
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      seed >>>= 0;
+      const n = (seed / 4294967296 - 0.5) * 2 * grainAmp;
+      r += n;
+      g += n;
+      b += n;
+    }
+    data[i] = r;
+    data[i + 1] = g;
+    data[i + 2] = b;
+  }
+}
+
+// 役割ごとの専用スクラッチ（処理は同期的なので使い回しで安全。
+// 内容描画用・作業用・補助用・ぼかし出力用を分けて競合を避ける）
+const fxScratchStore = { content: null, work: null, aux: null, blur: null, effectContent: null };
+function getFxScratch(role, w, h) {
+  let c = fxScratchStore[role];
+  if (!c) {
+    c = createScratchCanvas();
+    fxScratchStore[role] = c;
+  }
+  const cw = Math.max(1, Math.round(w));
+  const ch = Math.max(1, Math.round(h));
+  if (c.width !== cw || c.height !== ch) {
+    c.width = cw;
+    c.height = ch;
+  }
+  return c;
+}
+
+function resetFxCtx(x, w, h) {
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  x.globalCompositeOperation = 'source-over';
+  x.globalAlpha = 1;
+  x.filter = 'none';
+  x.clearRect(0, 0, w, h);
+}
+
+/**
+ * キャンバス全体を σ=blurPx でぼかした新しいキャンバス（同寸）を返す。
+ * ぼかし基盤は影と同じ選択（ネイティブ filter が効く環境ではそれを使い、
+ * 効かない環境では canvasBlurRegion。__VST_FORCE_BLUR='webgl' で GL）。
+ * 失敗したら元キャンバスをそのまま返す。
+ */
+export function blurCanvasCopy(src, blurPx) {
+  const w = src.width;
+  const h = src.height;
+  if (!w || !h || !(blurPx > 0)) return src;
+  const forced = globalThis.__VST_FORCE_BLUR || (globalThis.__VST_FORCE_GL_BLUR ? 'webgl' : '');
+  const out = getFxScratch('blur', w, h);
+  const octx = out.getContext('2d');
+  resetFxCtx(octx, w, h);
+  if (!forced && canvasBlurFilterSupported(createScratchCanvas)) {
+    octx.filter = `blur(${blurPx.toFixed(2)}px)`;
+    octx.drawImage(src, 0, 0);
+    octx.filter = 'none';
+    return out;
+  }
+  const blurred = forced === 'webgl'
+    ? glBlurRegion(src, { x: 0, y: 0, w, h }, blurPx)
+    : canvasBlurRegion(src, { x: 0, y: 0, w, h }, blurPx);
+  if (!blurred) {
+    octx.drawImage(src, 0, 0);
+    return out;
+  }
+  octx.drawImage(
+    blurred.canvas,
+    blurred.sx,
+    blurred.sy,
+    blurred.sw,
+    blurred.sh,
+    -blurred.pad,
+    -blurred.pad,
+    blurred.sw * blurred.scale,
+    blurred.sh * blurred.scale
+  );
+  return out;
+}
+
+/**
+ * クリップ内容（srcCanvas）にピクセル処理フィルターを適用し、
+ * { canvas, pad, glowCanvas } を返す。canvas は内容の四方に pad だけ
+ * 余白を持ち、内容は (pad, pad) から始まる。呼び出し側は
+ * drawImage(canvas, -w/2 - pad, -h/2 - pad) で元の位置に戻せる。
+ * glowCanvas は glow 用のぼかしコピー（同寸・screen 合成で下に敷く）。
+ */
+export function renderClipFxCanvas(srcCanvas, f, frameIndex = 0) {
+  const w = srcCanvas.width;
+  const h = srcCanvas.height;
+  const blurPx = Math.max(0, Number(f?.blur ?? 0) || 0);
+  const glow = Math.max(0, Math.min(100, Number(f?.glow ?? 0) || 0));
+  const glowRadius = glow > 0 ? 4 + glow * 0.16 : 0;
+  const pad = Math.ceil(Math.max(blurPx, glowRadius) * 3) + 2;
+  const cw = w + pad * 2;
+  const ch = h + pad * 2;
+  let work = getFxScratch('work', cw, ch);
+  let wctx = work.getContext('2d');
+  resetFxCtx(wctx, cw, ch);
+  wctx.drawImage(srcCanvas, pad, pad);
+
+  // 1. pixelate: 縮小→拡大（スムージングなし）でブロック化する
+  const block = Math.max(0, Math.min(40, Number(f?.pixelate ?? 0) || 0));
+  if (block > 1) {
+    const small = getFxScratch('aux', Math.max(1, Math.round(cw / block)), Math.max(1, Math.round(ch / block)));
+    const sctx = small.getContext('2d');
+    resetFxCtx(sctx, small.width, small.height);
+    sctx.imageSmoothingEnabled = false;
+    sctx.drawImage(work, 0, 0, small.width, small.height);
+    resetFxCtx(wctx, cw, ch);
+    wctx.imageSmoothingEnabled = false;
+    wctx.drawImage(small, 0, 0, small.width, small.height, 0, 0, cw, ch);
+    wctx.imageSmoothingEnabled = true;
+  }
+
+  // 2. blur: ぼかし基盤で同寸コピーに差し替える
+  if (blurPx > 0.05) {
+    const blurred = blurCanvasCopy(work, blurPx);
+    if (blurred !== work) {
+      // blurCanvasCopy の出力（blur 専用スクラッチ）を作業用へ戻す
+      resetFxCtx(wctx, cw, ch);
+      wctx.drawImage(blurred, 0, 0);
+    }
+  }
+
+  // 3〜6. 色調・階調・グレイン（ピクセル演算）と vignette（合成）
+  const vignette = Math.max(0, Math.min(100, Number(f?.vignette ?? 0) || 0));
+  const needsPixelOps =
+    (Number(f?.grayscale ?? 0) || 0) > 0 ||
+    (Number(f?.sepia ?? 0) || 0) > 0 ||
+    (Number(f?.invert ?? 0) || 0) > 0 ||
+    (Number(f?.temperature ?? 0) || 0) !== 0 ||
+    (Number(f?.posterize ?? 0) || 0) >= 2 ||
+    (Number(f?.grain ?? 0) || 0) > 0;
+  if (needsPixelOps || vignette > 0) {
+    try {
+      const img = wctx.getImageData(0, 0, cw, ch);
+      if (needsPixelOps) applyClipColorPixelOps(img.data, f, frameIndex);
+      wctx.putImageData(img, 0, 0);
+    } catch (_) {
+      // getImageData が使えない環境では色調系だけ諦める（ぼかし等は効く）
+    }
+    if (vignette > 0) {
+      const cx = cw / 2;
+      const cy = ch / 2;
+      const r0 = Math.min(cw, ch) * 0.36;
+      const r1 = Math.hypot(cw, ch) / 2;
+      const grad = wctx.createRadialGradient(cx, cy, r0, cx, cy, r1);
+      grad.addColorStop(0, 'rgba(0,0,0,0)');
+      grad.addColorStop(1, `rgba(0,0,0,${((vignette / 100) * 0.85).toFixed(3)})`);
+      wctx.save();
+      wctx.globalCompositeOperation = 'source-atop';
+      wctx.fillStyle = grad;
+      wctx.fillRect(0, 0, cw, ch);
+      wctx.restore();
+    }
+  }
+
+  // glow: 処理後の内容をぼかしたコピーを下敷きにする（screen 合成は呼び出し側）
+  let glowCanvas = null;
+  if (glow > 0) {
+    glowCanvas = blurCanvasCopy(work, glowRadius);
+  }
+  return { canvas: work, pad, glowCanvas, glowStrength: glow / 100 };
+}
+
+
+// ==============================================================================
+// v8.1.7: エフェクトセットのラスター（画像・動画）チェーン。
+// セットがあるクリップだけがこの経路を通り、列の順に現在の絵へ適用する。
+// セットが無いクリップは従来の固定フィルター経路のまま（絵も保存も不変）。
+// 結果は素材キャンバス×チェーン×描画サイズでキャッシュし、静止画と
+// 抽出済み動画コマではフレーム毎コストを drawImage 1回に固定する。
+// ==============================================================================
+const rasterEffectCache = new WeakMap();
+// 全体上限を素材横断で効かせるための LRU キュー（byKey Map への参照だけを持ち、
+// 素材キャンバス自体は保持しない。件数・ピクセル上限で必ず間引かれる）。
+const rasterEffectCacheQueue = [];
+let rasterEffectCacheEntries = 0;
+let rasterEffectCachePixels = 0;
+const RASTER_EFFECT_CACHE_MAX_ENTRIES = 96;
+const RASTER_EFFECT_CACHE_MAX_PIXELS = 24 * 1024 * 1024;
+
+export function getRasterEffectCacheStats() {
+  return { entries: rasterEffectCacheEntries, pixels: rasterEffectCachePixels };
+}
+
+function makeRasterCanvas(w, h) {
+  const c = createScratchCanvas();
+  c.width = Math.max(1, Math.round(w));
+  c.height = Math.max(1, Math.round(h));
+  return c;
+}
+
+function parseRasterEffectColor(value) {
+  const raw = String(value || '').trim();
+  const hex = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.exec(raw);
+  if (hex) {
+    const h = hex[1];
+    if (h.length === 3) return [0, 1, 2].map((i) => parseInt(h[i] + h[i], 16)).concat(1);
+    return [
+      parseInt(h.slice(0, 2), 16),
+      parseInt(h.slice(2, 4), 16),
+      parseInt(h.slice(4, 6), 16),
+      h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1,
+    ];
+  }
+  const fn = /^rgba?\(\s*([0-9.]+%?)\s*,\s*([0-9.]+%?)\s*,\s*([0-9.]+%?)\s*(?:,\s*([0-9.]+%?)\s*)?\)$/.exec(raw);
+  if (fn) {
+    const chan = (v) => (v.endsWith('%') ? (parseFloat(v) / 100) * 255 : parseFloat(v));
+    const a = fn[4] === undefined ? 1 : fn[4].endsWith('%') ? parseFloat(fn[4]) / 100 : parseFloat(fn[4]);
+    return [chan(fn[1]), chan(fn[2]), chan(fn[3]), Math.max(0, Math.min(1, a))];
+  }
+  if (raw === 'transparent') return [0, 0, 0, 0];
+  try {
+    const c = makeRasterCanvas(1, 1);
+    const x = c.getContext('2d');
+    x.fillStyle = raw || '#000000';
+    x.fillRect(0, 0, 1, 1);
+    const d = x.getImageData(0, 0, 1, 1).data;
+    return [d[0], d[1], d[2], d[3] / 255];
+  } catch (_) {
+    return [0, 0, 0, 1];
+  }
+}
+
+function expandRasterState(state, left, top, right = left, bottom = top) {
+  const l = Math.max(0, Math.ceil(left));
+  const t = Math.max(0, Math.ceil(top));
+  const r = Math.max(0, Math.ceil(right));
+  const b = Math.max(0, Math.ceil(bottom));
+  if (l === 0 && t === 0 && r === 0 && b === 0) return state;
+  const canvas = makeRasterCanvas(state.canvas.width + l + r, state.canvas.height + t + b);
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(state.canvas, l, t);
+  return { canvas, padX: state.padX + l, padY: state.padY + t };
+}
+
+function applyRasterFilterEffect(state, filter, frameIndex) {
+  const fx = renderClipFxCanvas(state.canvas, filter, frameIndex);
+  const canvas = makeRasterCanvas(fx.canvas.width, fx.canvas.height);
+  const ctx = canvas.getContext('2d');
+  if (fx.glowCanvas && fx.glowStrength > 0) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = Math.min(1, fx.glowStrength);
+    ctx.drawImage(fx.glowCanvas, 0, 0);
+    ctx.restore();
+  }
+  ctx.drawImage(fx.canvas, 0, 0);
+  return { canvas, padX: state.padX + fx.pad, padY: state.padY + fx.pad };
+}
+
+function applyRasterHalftone(state, scale) {
+  const canvas = makeRasterCanvas(state.canvas.width, state.canvas.height);
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(state.canvas, 0, 0);
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const data = img.data;
+  const pitch = Math.max(3, Math.min(40, Number(scale) || 8));
+  const dotRadius = pitch * 0.34;
+  const cx = canvas.width / 2;
+  const cy = canvas.height / 2;
+  for (let y = 0; y < canvas.height; y++) {
+    const gy = (((y - cy) % pitch) + pitch) % pitch - pitch / 2;
+    for (let x = 0; x < canvas.width; x++) {
+      const i = (y * canvas.width + x) * 4;
+      if (data[i + 3] === 0) continue;
+      const gx = (((x - cx) % pitch) + pitch) % pitch - pitch / 2;
+      const dot = Math.max(0, Math.min(1, dotRadius - Math.sqrt(gx * gx + gy * gy) + 0.5));
+      const factor = 1 - 0.48 * dot;
+      data[i] *= factor;
+      data[i + 1] *= factor;
+      data[i + 2] *= factor;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return { canvas, padX: state.padX, padY: state.padY };
+}
+
+function applyRasterSilhouette(state, fx) {
+  const canvas = makeRasterCanvas(state.canvas.width, state.canvas.height);
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(state.canvas, 0, 0);
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-atop';
+  ctx.globalAlpha = Math.max(0, Math.min(1, (Number(fx.strength) || 0) / 100));
+  ctx.fillStyle = fx.color || '#000000';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.restore();
+  return { canvas, padX: state.padX, padY: state.padY };
+}
+
+function applyRasterOutline(state, width, color) {
+  const w = Math.max(0, Math.min(48, Number(width) || 0));
+  if (!(w > 0)) return state;
+  const expanded = expandRasterState(state, Math.ceil(w) + 2, Math.ceil(w) + 2);
+  const { canvas } = expanded;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const alpha = new Uint8Array(canvas.width * canvas.height);
+  for (let i = 0; i < alpha.length; i++) alpha[i] = img.data[i * 4 + 3];
+  const sdf = computeGlyphSignedDistance(alpha, canvas.width, canvas.height);
+  const rgba = parseRasterEffectColor(color);
+  const out = ctx.createImageData(canvas.width, canvas.height);
+  const px = out.data;
+  for (let i = 0; i < alpha.length; i++) {
+    const layerA = Math.max(0, Math.min(1, w - sdf[i] + 0.5)) * rgba[3];
+    const srcA = img.data[i * 4 + 3] / 255;
+    const outA = srcA + layerA * (1 - srcA);
+    if (outA <= 0) continue;
+    const o = i * 4;
+    px[o] = (img.data[o] * srcA + rgba[0] * layerA * (1 - srcA)) / outA;
+    px[o + 1] = (img.data[o + 1] * srcA + rgba[1] * layerA * (1 - srcA)) / outA;
+    px[o + 2] = (img.data[o + 2] * srcA + rgba[2] * layerA * (1 - srcA)) / outA;
+    px[o + 3] = outA * 255;
+  }
+  ctx.putImageData(out, 0, 0);
+  return expanded;
+}
+
+function applyRasterShadow(state, fx) {
+  const dx = Math.max(-256, Math.min(256, Number(fx.dx) || 0));
+  const dy = Math.max(-256, Math.min(256, Number(fx.dy) || 0));
+  if (dx === 0 && dy === 0) return state;
+  const expanded = expandRasterState(
+    state,
+    Math.max(0, -dx) + 2,
+    Math.max(0, -dy) + 2,
+    Math.max(0, dx) + 2,
+    Math.max(0, dy) + 2
+  );
+  const src = state.canvas;
+  const sil = makeRasterCanvas(src.width, src.height);
+  const silCtx = sil.getContext('2d');
+  silCtx.drawImage(src, 0, 0);
+  silCtx.save();
+  silCtx.globalCompositeOperation = 'source-in';
+  silCtx.fillStyle = fx.color || 'rgba(0,0,0,0.55)';
+  silCtx.fillRect(0, 0, sil.width, sil.height);
+  silCtx.restore();
+  const canvas = makeRasterCanvas(expanded.canvas.width, expanded.canvas.height);
+  const ctx = canvas.getContext('2d');
+  const originX = expanded.padX - state.padX;
+  const originY = expanded.padY - state.padY;
+  ctx.drawImage(sil, originX + dx, originY + dy);
+  ctx.drawImage(src, originX, originY);
+  return { canvas, padX: expanded.padX, padY: expanded.padY };
+}
+
+function applyRasterWave(state, fx, elapsed) {
+  const amplitude = Math.max(0, Math.min(80, Number(fx.amplitude) || 0));
+  if (!(amplitude > 0)) return state;
+  const expanded = expandRasterState(state, Math.ceil(amplitude) + 2, 0);
+  const canvas = makeRasterCanvas(expanded.canvas.width, expanded.canvas.height);
+  const ctx = canvas.getContext('2d');
+  const originX = expanded.padX - state.padX;
+  const src = state.canvas;
+  // 帯の高さは最低4px・最大160帯（iPhone でもフレーム毎コストを抑える）
+  const sliceH = Math.max(4, Math.ceil(src.height / 160));
+  for (let y = 0; y < src.height; y += sliceH) {
+    const h = Math.min(sliceH, src.height - y);
+    const offset = computeWaveOffset(fx, y + h / 2 - src.height / 2, elapsed);
+    ctx.drawImage(src, 0, y, src.width, h, originX + offset, y, src.width, h);
+  }
+  return { canvas, padX: expanded.padX, padY: expanded.padY };
+}
+
+function applyRasterDilate(state, fx) {
+  const amount = Math.max(0, Math.min(48, Number(fx.amount) || 0));
+  if (!(amount > 0)) return state;
+  if (fx.color) return applyRasterOutline(state, amount, fx.color);
+  const expanded = expandRasterState(state, Math.ceil(amount) + 2, Math.ceil(amount) + 2);
+  const canvas = makeRasterCanvas(expanded.canvas.width, expanded.canvas.height);
+  const ctx = canvas.getContext('2d');
+  const originX = expanded.padX - state.padX;
+  const originY = expanded.padY - state.padY;
+  const step = Math.max(1, amount / 8);
+  for (let oy = -amount; oy <= amount; oy += step) {
+    for (let ox = -amount; ox <= amount; ox += step) {
+      if (ox * ox + oy * oy > amount * amount) continue;
+      ctx.drawImage(state.canvas, originX + ox, originY + oy);
+    }
+  }
+  ctx.drawImage(state.canvas, originX, originY);
+  return { canvas, padX: expanded.padX, padY: expanded.padY };
+}
+
+/**
+ * ラスター内容へエフェクト列を順に適用する。
+ * srcCanvas は targetW×targetH で描かれた内容キャンバス。
+ * 戻り値 { canvas, padX, padY } は内容原点が (padX, padY) にある形。
+ */
+export function renderRasterEffectChain(srcCanvas, effects, frameIndex = 0, elapsed = 0) {
+  let state = { canvas: srcCanvas, padX: 0, padY: 0 };
+  for (const fx of Array.isArray(effects) ? effects : []) {
+    switch (fx.type) {
+      case 'halftone':
+        state = applyRasterHalftone(state, fx.scale);
+        break;
+      case 'outline':
+      case 'outline2':
+        state = applyRasterOutline(state, fx.width, fx.color);
+        break;
+      case 'shadow':
+        state = applyRasterShadow(state, fx);
+        break;
+      case 'dilate':
+        state = applyRasterDilate(state, fx);
+        break;
+      case 'wave':
+        state = applyRasterWave(state, fx, elapsed);
+        break;
+      case 'silhouette':
+        state = applyRasterSilhouette(state, fx);
+        break;
+      case 'grayscale':
+      case 'sepia':
+      case 'invert':
+      case 'temperature':
+      case 'vignette':
+      case 'pixelate':
+      case 'glow':
+      case 'grain':
+      case 'blur':
+        state = applyRasterFilterEffect(state, { [fx.type]: fx.amount }, frameIndex);
+        break;
+      case 'posterize':
+        state = applyRasterFilterEffect(state, { posterize: fx.levels }, frameIndex);
+        break;
+      default:
+        break;
+    }
+  }
+  if (state.canvas === srcCanvas) {
+    const canvas = makeRasterCanvas(srcCanvas.width, srcCanvas.height);
+    canvas.getContext('2d').drawImage(srcCanvas, 0, 0);
+    state = { canvas, padX: state.padX, padY: state.padY };
+  }
+  return state;
+}
+
+function getCachedRasterEffectChain(sourceCanvas, contentCanvas, effects, frameIndex, elapsed = 0) {
+  const hasGrain = effects.some((fx) => (fx.type === 'grain' && fx.amount > 0) || (fx.type === 'wave' && fx.amplitude > 0));
+  const key = JSON.stringify([
+    contentCanvas.width,
+    contentCanvas.height,
+    sourceCanvas?.__vsContentVersion || 0,
+    hasGrain ? frameIndex : 0,
+    effects,
+  ]);
+  let byKey = sourceCanvas ? rasterEffectCache.get(sourceCanvas) : null;
+  if (byKey?.has(key)) {
+    const hit = byKey.get(key);
+    const qi = rasterEffectCacheQueue.findIndex((e) => e.byKey === byKey && e.key === key);
+    if (qi >= 0) rasterEffectCacheQueue.push(rasterEffectCacheQueue.splice(qi, 1)[0]);
+    return hit;
+  }
+  const result = renderRasterEffectChain(contentCanvas, effects, frameIndex, elapsed);
+  if (!sourceCanvas) return result;
+  if (!byKey) {
+    byKey = new Map();
+    rasterEffectCache.set(sourceCanvas, byKey);
+  }
+  const pixels = result.canvas.width * result.canvas.height;
+  byKey.set(key, result);
+  rasterEffectCacheQueue.push({ byKey, key, pixels });
+  rasterEffectCacheEntries += 1;
+  rasterEffectCachePixels += pixels;
+  while (
+    (rasterEffectCacheEntries > RASTER_EFFECT_CACHE_MAX_ENTRIES ||
+      rasterEffectCachePixels > RASTER_EFFECT_CACHE_MAX_PIXELS) &&
+    rasterEffectCacheQueue.length > 1
+  ) {
+    const victim = rasterEffectCacheQueue.shift();
+    if (victim.byKey.delete(victim.key)) {
+      rasterEffectCacheEntries -= 1;
+      rasterEffectCachePixels -= victim.pixels;
+    }
+  }
+  return result;
+}
+
 // 範囲外にも作用する合成（source-in / destination-in）は、範囲でクリップして実行する
 function srClipped(c, r, fn) {
   if (!r) return;
@@ -2559,11 +3750,15 @@ export const renderProfile = {
 const profNow = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
 export function renderStageFrame(opts) {
+  const previousSession = exportSession;
+  exportSession = opts?.isExport && opts?.exportSession?.clips === opts.clips ? opts.exportSession : null;
   frameTransformCache = { time: opts?.currentTime, map: new Map() };
+  downscaleFrameSerial += 1; // v8.1.12
   const t0 = renderProfile.on ? profNow() : 0;
   try {
     return renderStageFrameImpl(opts);
   } finally {
+    exportSession = previousSession;
     frameTransformCache = null;
     if (renderProfile.on) {
       renderProfile.ms.total += profNow() - t0;
@@ -2594,8 +3789,24 @@ function renderStageFrameImpl({
   transparentBg = false,
   stageWidth = null, // v8.1.0: 論理ステージ幅の明示指定 (省略時はモジュール状態)
   stageHeight = null, // v8.1.0: 論理ステージ高さの明示指定 (省略時はモジュール状態)
+  bpm = null, // v8.1.6: beatMod 用の拍コンテキスト (省略時はモジュール状態)
+  beatOffset = null, // v8.1.6: 同上
+  effectSets = null, // v8.1.7: プロジェクト定義エフェクトセット (省略時はモジュール状態)
+  textEffectSets = null, // 旧引数名の互換受け口
   shadowQuality = 'full', // v6.18.8: 'full'（本番どおり）| 'lite'（影だけ半分の解像度）| 'off'（影なし）。書き出しは常に 'full'
 }) {
+  // v8.1.6: beatMod の拍グリッド。引数で渡された値があればそれを使い、
+  // 無ければモジュール状態（既定 128 / 0）にフォールバックする。
+  const beatCtx = {
+    bpm: Number.isFinite(Number(bpm)) && Number(bpm) > 0 ? Number(bpm) : renderBeatContext.bpm,
+    beatOffset: Number.isFinite(Number(beatOffset)) ? Number(beatOffset) : renderBeatContext.beatOffset,
+  };
+  const projectEffectSets =
+    effectSets !== null && effectSets !== undefined
+      ? normalizedExportEffects(effectSets)
+      : textEffectSets !== null && textEffectSets !== undefined
+      ? normalizedExportEffects(textEffectSets)
+      : getRenderEffectSets();
   const stageOverride = normalizeStageSize({ width: stageWidth, height: stageHeight });
   const stageW = stageOverride?.width ?? STAGE_WIDTH;
   const stageH = stageOverride?.height ?? STAGE_HEIGHT;
@@ -2643,11 +3854,10 @@ function renderStageFrameImpl({
   const hasSolo = Array.isArray(soloLanes) && soloLanes.some(Boolean);
   const soloGroupSet = Array.isArray(soloGroupIds) && soloGroupIds.length > 0 ? new Set(soloGroupIds) : null;
 
-  const clipById = new Map();
-  (clips || []).forEach((c) => clipById.set(c.id, c));
+  const clipById = exportSession?.clipById || new Map((clips || []).map(c => [c.id, c]));
   // v6.16.0: Z値は1クリップ1回だけ評価 / v6.17.0: rigZOrder のリグはパーツをまとめて並べる
   const renderOrder = makeRenderOrderComparator(clips, currentTime, clipById);
-  const sortedClips = [...clips]
+  const sortedClips = clips
     .filter((c) => {
       if (soloGroupSet && !soloGroupSet.has(c.groupId)) return false;
       if (hasSolo) {
@@ -2766,12 +3976,67 @@ function renderStageFrameImpl({
 
     const lipLevel = vocalAudioLevel !== null && vocalAudioLevel !== undefined ? vocalAudioLevel : audioLevel;
     const resolvedAssetId = resolveClipAssetId(clip, currentTime, fastMode ? 0 : lipLevel);
-    const asset = deckMap[resolvedAssetId] || deckMap[clip.assetId];
-    const effectiveTextStyle = clip.textStyle || asset?.textStyle || null;
-    const effectiveShapeStyle = !effectiveTextStyle ? (clip.shapeStyle || asset?.shapeStyle || null) : null;
+    // v8.1.13: 差分画像を変形でつなぐ最中なら { assetA, assetB, m, w }。使っていないクリップは常に null
+    const morph = resolveClipMorph(clip, clipById, deckMap, currentTime, fastMode ? 0 : lipLevel);
+    const asset =
+      (morph && (morph.singleId ? deckMap[morph.singleId] : morph.w >= 0.5 ? morph.assetB : morph.assetA)) ||
+      deckMap[resolvedAssetId] ||
+      deckMap[clip.assetId];
+    const morphPair = morph && !morph.singleId ? morph : null;
+    const rawTextStyle = clip.textStyle || asset?.textStyle || null;
+    const rawShapeStyle = !rawTextStyle ? (clip.shapeStyle || asset?.shapeStyle || null) : null;
+    // v8.1.7: effectSet はクリップ直下の属性。種別ごとに適用可能な
+    // エフェクトだけを解決し、合わないものは検証警告側で知らせる。
+    const effectSetName = normalizeEffectSetName(clip.effectSet);
+    const clipKind = rawTextStyle
+      ? 'text'
+      : rawShapeStyle || asset?.mediaType === 'midi' || asset?.isAudio
+      ? null
+      : asset?.isVideo || asset?.mediaType === 'video'
+      ? 'video'
+      : asset
+      ? 'image'
+      : null;
+    const resolvedEffectSet = effectSetName
+      ? resolveEffectSet(effectSetName, projectEffectSets, clipKind)
+      : null;
+    const rasterEffects =
+      (clipKind === 'image' || clipKind === 'video') && resolvedEffectSet?.found
+        ? resolvedEffectSet.applicable.filter((fx) => fx.type !== 'jellyWobble')
+        : [];
+    const jellyEffects = resolvedEffectSet?.found
+      ? resolvedEffectSet.applicable.filter((fx) => fx.type === 'jellyWobble')
+      : [];
+    const textWaveEffects =
+      clipKind === 'text' && resolvedEffectSet?.found
+        ? resolvedEffectSet.applicable.filter((fx) => fx.type === 'wave')
+        : [];
+    const rasterEffectTypes = new Set(rasterEffects.map((fx) => fx.type));
+    const rasterPadEstimate = rasterEffects.reduce((sum, fx) => {
+      if (fx.type === 'outline' || fx.type === 'outline2' || fx.type === 'dilate') {
+        return sum + Math.ceil(Number(fx.width ?? fx.amount) || 0) + 2;
+      }
+      if (fx.type === 'shadow') return sum + Math.max(Math.abs(fx.dx), Math.abs(fx.dy)) + 2;
+      if (fx.type === 'wave') return sum + Math.ceil(Number(fx.amplitude) || 0) + 2;
+      if (fx.type === 'blur') return sum + Math.ceil((Number(fx.amount) || 0) * 3) + 2;
+      if (fx.type === 'glow') return sum + Math.ceil((4 + (Number(fx.amount) || 0) * 0.16) * 3) + 2;
+      return sum;
+    }, 0);
+    // 展開後のフラット項目がテキストビットマップキャッシュの署名にも
+    // 入るため、プロジェクト定義を書き換えれば絵も追従する。
+    const effectiveTextStyle = rawTextStyle
+      ? applyEffectSetToTextStyle(rawTextStyle, effectSetName, projectEffectSets)
+      : null;
+    const effectiveShapeStyle = rawShapeStyle;
     // v8.0.1: frameStyle は画像・動画・MIDIステージのクリップだけに効く
     // （テキスト・図形は既存の縁取りがあるため対象外。読み込み時に警告して落とす）
     const clipFrameStyle = !effectiveTextStyle && !effectiveShapeStyle ? normalizeFrameStyle(clip.frameStyle) : null;
+    if (clipFrameStyle && rasterEffectTypes.has('shadow')) {
+      // セット側の影が正。二重に影を落とさない（枠線・角丸は従来どおり）。
+      clipFrameStyle.shadowBlur = 0;
+      clipFrameStyle.shadowOffsetX = 0;
+      clipFrameStyle.shadowOffsetY = 0;
+    }
     if (!asset && !effectiveTextStyle && !effectiveShapeStyle) {
       lastDrawBounds = false;
       return;
@@ -2781,14 +4046,18 @@ function renderStageFrameImpl({
       return;
     }
 
+    let morphLayers = null;
+    if (morphPair) {
+      morphLayers = [morphLayerFor(clip, morphPair.assetA, currentTime), morphLayerFor(clip, morphPair.assetB, currentTime)];
+    }
     const {
       transform,
       elapsed,
       clipProgress,
       inRaw,
       inEase,
-      drawW,
-      drawH,
+      drawW: assetDrawW,
+      drawH: assetDrawH,
       tx,
       ty,
       sc,
@@ -2808,10 +4077,17 @@ function renderStageFrameImpl({
       width: stageW,
       height: stageH,
       audioLevel: fastMode ? 0 : audioLevel,
+      beatCtx,
     });
 
+    // 寸法の違う2枚の途中では、大きい方の枠で扱う（切れないように）。同じ寸法なら従来の値のまま
+    const drawW = morphLayers ? Math.max(morphLayers[0].dw, morphLayers[1].dw) : assetDrawW;
+    const drawH = morphLayers ? Math.max(morphLayers[0].dh, morphLayers[1].dh) : assetDrawH;
+
     ctx.save();
-    ctx.globalCompositeOperation = fastMode ? 'source-over' : (clip.blendMode || 'source-over');
+    // v8.1.12: AI確認用（fastMode）でも合成モードを反映する。通常合成にすると、加算の明かりの
+    // 黒い余白が背景を塗りつぶし、本番と違う暗い画面をAIが見ることになる。
+    ctx.globalCompositeOperation = clip.blendMode || 'source-over';
 
     // Color filters + RGB Split + Glitch (interpolated across keyframes + audioReactive)
     let effectiveRgbSplit = 0;
@@ -2822,14 +4098,30 @@ function renderStageFrameImpl({
     let effectiveSilhouetteStrength = 0;
     let baseFilterStr = '';
     let filterPadStage = 0; // v6.17.1: ぼかし等で絵が矩形からはみ出す量（ステージpx）
+    let fxPixelFilters = null; // v8.1.3: ピクセル処理経路で扱うフィルター一式
     if (!fastMode) {
-      const flt = evaluateClipFilters(clip, currentTime);
+      const flt = { ...evaluateClipFilters(clip, currentTime) };
+      if (rasterEffects.length > 0) {
+        // セットに書かれた型はチェーン側の順序で適用する。従来項目の
+        // 同じ型を固定経路でも適用して二重にしない。
+        for (const type of rasterEffectTypes) {
+          if (type === 'blur') flt.blur = 0;
+          else if (type === 'silhouette') flt.silhouetteStrength = 0;
+          else if (PIXEL_FILTER_KEYS.includes(type)) delete flt[type];
+        }
+      }
       const brightness = flt.brightness + reactGlow * energy * 55;
       const contrast = flt.contrast;
       const saturate = flt.saturate;
       const hue = flt.hue;
       const blur = flt.blur;
       filterPadStage = Math.max(0, blur) * 3 + 2;
+      // v8.1.3: 新フィルター（ピクセル処理系）がある場合と、ctx.filter の
+      // blur が効かない環境（iPhone Safari）でぼかしがある場合は、blur を
+      // フィルター文字列から外し、内容のオフスクリーン処理で適用する。
+      const usePixelPath =
+        hasPixelFilters(flt) || (blur > 0.05 && !canvasBlurFilterSupported(createScratchCanvas));
+      if (usePixelPath) fxPixelFilters = flt;
       effectiveRgbSplit = Math.min(35, flt.rgbSplit + reactGlitch * energy * 18);
       effectiveGlitch = Math.min(100, flt.glitch + reactGlitch * energy * 85);
       effectiveWaveDistort = Math.max(0, Math.min(100, flt.waveDistort || 0));
@@ -2838,14 +4130,15 @@ function renderStageFrameImpl({
       effectiveSilhouetteStrength = Math.max(0, Math.min(100, flt.silhouetteStrength || 0));
 
       const parts = [];
+      const blurInString = blur > 0.05 && !usePixelPath;
       if (
         Math.abs(brightness - 100) > 0.5 ||
         Math.abs(contrast - 100) > 0.5 ||
         Math.abs(saturate - 100) > 0.5 ||
         Math.abs(hue) > 0.5 ||
-        blur > 0.05
+        blurInString
       ) {
-        parts.push(`brightness(${brightness.toFixed(1)}%) contrast(${contrast.toFixed(1)}%) saturate(${saturate.toFixed(1)}%) hue-rotate(${hue.toFixed(1)}deg) blur(${blur.toFixed(1)}px)`);
+        parts.push(`brightness(${brightness.toFixed(1)}%) contrast(${contrast.toFixed(1)}%) saturate(${saturate.toFixed(1)}%) hue-rotate(${hue.toFixed(1)}deg) blur(${blurInString ? blur.toFixed(1) : '0'}px)`);
       }
       if (effectiveRgbSplit > 0.4) {
         filterPadStage += effectiveRgbSplit + 2;
@@ -2921,6 +4214,18 @@ function renderStageFrameImpl({
         );
       }
       ctx.scale(sc * scX * (transform.flipX ? -1 : 1), sc * scY * (transform.flipY ? -1 : 1));
+      if (jellyEffects.length > 0) {
+        // v8.1.7: ゼリー伸縮はアンカー中心。クリップローカル時刻だけの
+        // 決定的関数なのでプレビューと書き出しで一致する。
+        let jx = 1;
+        let jy = 1;
+        for (const fx of jellyEffects) {
+          const js = computeJellyWobbleScale(fx, elapsed, beatCtx.bpm);
+          jx *= js.scaleX;
+          jy *= js.scaleY;
+        }
+        ctx.scale(jx, jy);
+      }
       if (Math.abs(pivotOffX) > 0.1 || Math.abs(pivotOffY) > 0.1) {
         ctx.translate(-pivotOffX, -pivotOffY);
       }
@@ -3010,6 +4315,7 @@ function renderStageFrameImpl({
       jointContentScale = Math.max(Math.hypot(C.a, C.b), Math.hypot(C.c, C.d));
     }
 
+    let rasterSourceCanvas = null;
     const drawClipContentRaw = (targetCtx, targetW, targetH) => {
       if (effectiveTextStyle) {
         const hasMarquee = Math.abs(Number(effectiveTextStyle.marqueeSpeed || 0)) >= 0.5;
@@ -3019,7 +4325,7 @@ function renderStageFrameImpl({
           const tSig = `${stepBucket}|${textAnim}|${animSpeed}|${JSON.stringify(effectiveTextStyle)}`;
           let tEntry = clipTextBitmapCache.get(clip);
           if (!tEntry || tEntry.sig !== tSig || tEntry.canvas.width !== targetW || tEntry.canvas.height !== targetH) {
-            const tc = tEntry?.canvas || createScratchCanvas();
+            const tc = tEntry?.canvas || takeSpareCanvas();
             // v7.0.21: 作り直す旧エントリは canvas を使い回すため
             // 解放せず追跡だけ外し、新エントリを上限管理下に置く。
             if (tEntry) untrackTextBitmapCacheEntry(tEntry);
@@ -3068,6 +4374,36 @@ function renderStageFrameImpl({
         if (stageCanvas) {
           targetCtx.drawImage(stageCanvas, -targetW / 2, -targetH / 2, targetW, targetH);
         }
+      } else if (morphLayers) {
+        // v8.1.13: 2枚の途中の絵。できあがりは毎コマ違うので rasterSourceCanvas は null のまま（キャッシュしない）
+        const kx = targetW / drawW;
+        const ky = targetH / drawH;
+        let dev = 1;
+        if (typeof targetCtx.getTransform === 'function') {
+          const mt = targetCtx.getTransform();
+          dev = Math.max(Math.hypot(mt.a, mt.b), Math.hypot(mt.c, mt.d)) || 1;
+        }
+        const out = renderMorph({
+          layerA: morphLayers[0],
+          layerB: morphLayers[1],
+          m: morphPair.m,
+          w: morphPair.w,
+          parent: morphPair.parent,
+          pxPerUnit: dev * kx,
+        });
+        if (out) {
+          const prevSmoothing = targetCtx.imageSmoothingEnabled;
+          const prevQuality = targetCtx.imageSmoothingQuality;
+          targetCtx.imageSmoothingEnabled = true;
+          try {
+            targetCtx.imageSmoothingQuality = 'high';
+          } catch (_) {}
+          targetCtx.drawImage(out.canvas, (out.x + pivotOffX) * kx, (out.y + pivotOffY) * ky, out.w * kx, out.h * ky);
+          targetCtx.imageSmoothingEnabled = prevSmoothing;
+          try {
+            targetCtx.imageSmoothingQuality = prevQuality;
+          } catch (_) {}
+        }
       } else {
         const baseFrame = asset?.isVideo
           ? getVideoAssetFrameAt(asset, clip, elapsed, clipProgress)
@@ -3078,7 +4414,12 @@ function renderStageFrameImpl({
         // clip this frame (getColorKeyedCanvas/drawImage would throw
         // on null). The app's first-use triggers start the extraction
         // ahead of playback/export, so this is a transient state.
-        const drawable = baseFrame ? getColorKeyedCanvas(baseFrame, activeKeys) : null;
+        const drawable = baseFrame
+          ? asset?.isVideo
+            ? getColorKeyedCanvas(baseFrame, activeKeys)
+            : getClipImageDrawable(baseFrame, activeKeys, clip) // v8.2.0: パーツを好きな色に染める
+          : null;
+        rasterSourceCanvas = drawable || baseFrame || null;
         if (drawable) {
           // v7.0.15: 画像素材だけ大きな縮小を滑らかにする（ステップダウン＋
           // smoothing 'high'）。動画コマは従来どおり直接描画する。
@@ -3092,7 +4433,7 @@ function renderStageFrameImpl({
     };
 
     // v6.18.48: 関節のぼかしがあるときは、いったん小さなキャンバスに描いて切り口を透明グラデーションで消してから貼る
-    const drawClipContentTo = jointFades.length === 0
+    const drawClipContentJoint = jointFades.length === 0
       ? drawClipContentRaw
       : (targetCtx, targetW, targetH) => {
           const k = Math.max(1, Math.min(3, (jointContentScale || 1) * 2)) * Math.max(1, targetW / Math.max(1, drawW));
@@ -3111,6 +4452,97 @@ function renderStageFrameImpl({
           eraseJointFades(fctx, base, jointFades);
           fctx.setTransform(1, 0, 0, 1, 0, 0);
           targetCtx.drawImage(fc, -targetW / 2, -targetH / 2, targetW, targetH);
+        };
+
+    // v8.1.3: ピクセル処理フィルター（blur の Safari 代替経路＋新フィルター群）。
+    // 内容をいったんオフスクリーンに描いて処理してから貼る。グリッチ等の
+    // スクラッチ経路もこのラッパーを通るため、内容への適用は一貫する。
+    const drawClipContentFx = !fxPixelFilters
+      ? drawClipContentJoint
+      : (targetCtx, targetW, targetH) => {
+          const sw = Math.max(1, Math.min(4096, Math.round(targetW)));
+          const sh = Math.max(1, Math.min(4096, Math.round(targetH)));
+          const srcC = getFxScratch('content', sw, sh);
+          const sctx = srcC.getContext('2d');
+          resetFxCtx(sctx, sw, sh);
+          sctx.save();
+          sctx.translate(sw / 2, sh / 2);
+          drawClipContentJoint(sctx, targetW, targetH);
+          sctx.restore();
+          const fx = renderClipFxCanvas(srcC, fxPixelFilters, Math.floor(currentTime * EXPORT_FPS));
+          if (fx.glowCanvas && fx.glowStrength > 0) {
+            targetCtx.save();
+            targetCtx.globalCompositeOperation = 'screen';
+            targetCtx.globalAlpha = Math.min(1, fx.glowStrength);
+            targetCtx.drawImage(fx.glowCanvas, -targetW / 2 - fx.pad, -targetH / 2 - fx.pad, fx.glowCanvas.width, fx.glowCanvas.height);
+            targetCtx.restore();
+          }
+          targetCtx.drawImage(fx.canvas, -targetW / 2 - fx.pad, -targetH / 2 - fx.pad, fx.canvas.width, fx.canvas.height);
+        };
+
+    // v8.1.7: ラスターのエフェクトセットは、従来フィルターのうち
+    // セットに書かれていないものを通した後の絵へ、列の順に適用する。
+    const drawClipContentRaster = rasterEffects.length === 0
+      ? drawClipContentFx
+      : (targetCtx, targetW, targetH) => {
+          const sw = Math.max(1, Math.min(4096, Math.round(targetW)));
+          const sh = Math.max(1, Math.min(4096, Math.round(targetH)));
+          const srcC = getFxScratch('effectContent', sw, sh);
+          const sctx = srcC.getContext('2d');
+          resetFxCtx(sctx, sw, sh);
+          sctx.save();
+          sctx.translate(sw / 2, sh / 2);
+          drawClipContentFx(sctx, targetW, targetH);
+          sctx.restore();
+          const chainFrame = Math.floor(Math.max(0, elapsed) * EXPORT_FPS);
+          const fx = getCachedRasterEffectChain(
+            rasterSourceCanvas,
+            srcC,
+            rasterEffects,
+            chainFrame,
+            chainFrame / EXPORT_FPS
+          );
+          targetCtx.drawImage(
+            fx.canvas,
+            -targetW / 2 - fx.padX,
+            -targetH / 2 - fx.padY,
+            fx.canvas.width,
+            fx.canvas.height
+          );
+        };
+
+    // v8.1.7: テキストの wave は描かれた文字全体を横帯ごとにずらす。
+    const drawClipContentTo = textWaveEffects.length === 0
+      ? drawClipContentRaster
+      : (targetCtx, targetW, targetH) => {
+          const sw = Math.max(1, Math.min(4096, Math.round(targetW)));
+          const sh = Math.max(1, Math.min(4096, Math.round(targetH)));
+          let srcC = getFxScratch('effectContent', sw, sh);
+          const sctx = srcC.getContext('2d');
+          resetFxCtx(sctx, sw, sh);
+          sctx.save();
+          sctx.translate(sw / 2, sh / 2);
+          drawClipContentRaster(sctx, targetW, targetH);
+          sctx.restore();
+          const chainFrame = Math.floor(Math.max(0, elapsed) * EXPORT_FPS);
+          const waveElapsed = chainFrame / EXPORT_FPS;
+          textWaveEffects.forEach((fx, idx) => {
+            const isLast = idx === textWaveEffects.length - 1;
+            const dstC = isLast ? null : getFxScratch('aux', sw, sh);
+            const dctx = isLast ? targetCtx : dstC.getContext('2d');
+            if (!isLast) resetFxCtx(dctx, sw, sh);
+            const sliceH = Math.max(4, Math.ceil(sh / 160));
+            for (let y = 0; y < sh; y += sliceH) {
+              const h = Math.min(sliceH, sh - y);
+              const offset = computeWaveOffset(fx, y + h / 2 - sh / 2, waveElapsed);
+              if (isLast) {
+                dctx.drawImage(srcC, 0, y, sw, h, -targetW / 2 + offset, -targetH / 2 + y, targetW, h);
+              } else {
+                dctx.drawImage(srcC, 0, y, sw, h, offset, y, sw, h);
+              }
+            }
+            if (!isLast) srcC = dstC;
+          });
         };
 
     // v6.17.1: 描画範囲（デバイスpx）を見積もる。矩形からはみ出しうる表現は「不明（全面）」のまま
@@ -3146,7 +4578,7 @@ function renderStageFrameImpl({
             Math.max(Math.abs(clipFrameStyle.shadowOffsetX), Math.abs(clipFrameStyle.shadowOffsetY)) +
             Math.max(0, clipFrameStyle.borderWidth)
           : 0;
-        const pad = (4 + (!isExport ? 24 : 0)) * Math.max(dev, 0.25) + filterPadStage * Math.max(dev, 1) + framePadStage * Math.max(dev, 1) + 2;
+        const pad = (4 + (!isExport ? 24 : 0)) * Math.max(dev, 0.25) + filterPadStage * Math.max(dev, 1) + framePadStage * Math.max(dev, 1) + rasterPadEstimate * Math.max(dev, 1) + 2;
         const cw = ctx.canvas ? ctx.canvas.width : 0;
         const ch = ctx.canvas ? ctx.canvas.height : 0;
         lastDrawBounds = srRect(x0 - pad, y0 - pad, x1 + pad, y1 + pad, cw, ch) || false;
@@ -3158,12 +4590,29 @@ function renderStageFrameImpl({
       applyClipMaskPath(ctx, drawW, drawH, effectiveMask);
     }
 
+    // v8.1.6: 幾何学ワイプ（wipeDiagonal / irisCircle / wipeDots）。
+    // entrance の進行度（inEase、posterizeFps 適用済み）で可視領域を
+    // ローカル座標系にクリップする。マスク・frameStyle と同じく変形に
+    // 追従し、fastMode（AI確認用）でも適用してプレビュー／書き出しと一致させる。
+    const wipeActive = isWipeTransition(clip.transitionIn) && inRaw < 1;
+    if (wipeActive) {
+      ctx.save();
+      applyWipeClipPath(ctx, drawW, drawH, clip.transitionIn, inEase);
+    }
+
     // v8.0.1: frameStyle の描画順は「影 → 本体（角丸クリップ）→ 枠線」。
     // 影と角丸・枠はこのローカル座標系（変形適用後）で描くため、回転・skew・
     // flip・opacity・transition・blendMode のすべてに追従する。
     const frameRadius = clipFrameStyle
       ? Math.max(0, Math.min(clipFrameStyle.borderRadius, drawW / 2, drawH / 2))
       : 0;
+    // v8.1.3: すりガラス（背景ぼかし）。本体（影・内容・枠線）より先に、
+    // その時点で描かれている下層をぼかしてクリップ形状へ戻し、ティントを
+    // 重ねる。角丸は frameStyle の borderRadius に追従する。
+    const clipBackdropBlur = !fastMode ? normalizeBackdropBlur(clip.backdropBlur) : null;
+    if (clipBackdropBlur) {
+      drawBackdropBlur(ctx, drawW, drawH, clipBackdropBlur, frameRadius);
+    }
     if (clipFrameStyle) {
       drawFrameStyleShadow(ctx, drawW, drawH, clipFrameStyle);
       if (frameRadius > 0) {
@@ -3176,16 +4625,19 @@ function renderStageFrameImpl({
     const needsSilhouette = !fastMode && effectiveSilhouetteStrength > 0.5;
     const needsWave = !fastMode && effectiveWaveDistort > 0.5;
     if (!fastMode && (effectiveGlitch > 1 || needsSilhouette || needsWave)) {
+      const scratchPad = rasterEffects.length > 0 ? rasterPadEstimate : 0;
+      const scratchW = drawW + scratchPad * 2;
+      const scratchH = drawH + scratchPad * 2;
       const scratch = needsSilhouette
-        ? getSilhouetteScratchCanvas(drawW, drawH)
-        : getGlitchScratchCanvas(drawW, drawH);
+        ? getSilhouetteScratchCanvas(scratchW, scratchH)
+        : getGlitchScratchCanvas(scratchW, scratchH);
       const sCtx = scratch.getContext('2d');
       sCtx.globalCompositeOperation = 'source-over';
       sCtx.globalAlpha = 1;
       sCtx.clearRect(0, 0, scratch.width, scratch.height);
       sCtx.save();
       sCtx.translate(scratch.width / 2, scratch.height / 2);
-      drawClipContentTo(sCtx, scratch.width, scratch.height);
+      drawClipContentTo(sCtx, drawW, drawH);
       sCtx.restore();
       if (needsSilhouette) {
         sCtx.save();
@@ -3196,7 +4648,7 @@ function renderStageFrameImpl({
         sCtx.restore();
       }
       if (needsWave && effectiveGlitch > 1) {
-        const waveBuf = getSilhouetteScratchCanvas(drawW, drawH);
+        const waveBuf = getSilhouetteScratchCanvas(scratchW, scratchH);
         if (waveBuf !== scratch) {
           const wCtx = waveBuf.getContext('2d');
           wCtx.clearRect(0, 0, waveBuf.width, waveBuf.height);
@@ -3204,22 +4656,27 @@ function renderStageFrameImpl({
           wCtx.translate(waveBuf.width / 2, waveBuf.height / 2);
           drawWaveDistort(wCtx, scratch, waveBuf.width, waveBuf.height, effectiveWaveDistort, effectiveWaveFreq, currentTime);
           wCtx.restore();
-          drawSlicedGlitch(ctx, waveBuf, drawW, drawH, effectiveGlitch, currentTime);
+          drawSlicedGlitch(ctx, waveBuf, scratchW, scratchH, effectiveGlitch, currentTime);
         } else {
-          drawWaveDistort(ctx, scratch, drawW, drawH, effectiveWaveDistort, effectiveWaveFreq, currentTime);
+          drawWaveDistort(ctx, scratch, scratchW, scratchH, effectiveWaveDistort, effectiveWaveFreq, currentTime);
         }
       } else if (needsWave) {
-        drawWaveDistort(ctx, scratch, drawW, drawH, effectiveWaveDistort, effectiveWaveFreq, currentTime);
+        drawWaveDistort(ctx, scratch, scratchW, scratchH, effectiveWaveDistort, effectiveWaveFreq, currentTime);
       } else if (effectiveGlitch > 1) {
-        drawSlicedGlitch(ctx, scratch, drawW, drawH, effectiveGlitch, currentTime);
+        drawSlicedGlitch(ctx, scratch, scratchW, scratchH, effectiveGlitch, currentTime);
       } else {
-        ctx.drawImage(scratch, -drawW / 2, -drawH / 2, drawW, drawH);
+        ctx.drawImage(scratch, -scratchW / 2, -scratchH / 2, scratchW, scratchH);
       }
     } else {
       drawClipContentTo(ctx, drawW, drawH);
     }
 
     if (clipFrameStyle && frameRadius > 0) {
+      ctx.restore();
+    }
+
+    // v8.1.6: ワイプのクリップを解除（適用した save と対）
+    if (wipeActive) {
       ctx.restore();
     }
 
@@ -3541,7 +4998,7 @@ function renderStageFrameImpl({
       // 4. Draw part body onto rig layer
       lctx.filter = 'none';
       lctx.globalAlpha = 1;
-      lctx.globalCompositeOperation = fastMode ? 'source-over' : (clip.blendMode || 'source-over');
+      lctx.globalCompositeOperation = clip.blendMode || 'source-over'; // v8.1.12: fastMode でも反映
       srDraw(lctx, shadowLayer.part, pr);
       lctx.restore();
       D.layer = srUnion(D.layer, pr);
@@ -3717,6 +5174,24 @@ function renderStageFrameImpl({
 }
 
 
+// v8.1.10: AI確認用動画の上下の帯はステージの外に付ける（絵を隠さない）。
+// 帯の高さはステージ論理寸法の 720px 幅基準の値（上=時刻・小節・クリップ
+// 176 + 状態の印 88、下=音量・波形・版 112）に出力倍率を掛けて偶数丸め。
+// computeExportPlan / exportCanvasAnimatedImage と renderAiDebugHud が
+// この関数の同じ値を使う（片方だけ変えないこと）。
+export const AI_HUD_TOP_BASE_PX = 176;
+export const AI_HUD_MARK_BASE_PX = 88;
+export const AI_HUD_BOTTOM_BASE_PX = 112;
+export function computeAiHudBands(outWidth, stageWidth) {
+  const s = Math.max(0.01, Number(outWidth) || 0) / Math.max(1, Number(stageWidth) || STAGE_WIDTH);
+  const even = (v) => Math.max(2, Math.round(v / 2) * 2);
+  return {
+    scale: s,
+    top: even((AI_HUD_TOP_BASE_PX + AI_HUD_MARK_BASE_PX) * s),
+    bottom: even(AI_HUD_BOTTOM_BASE_PX * s),
+  };
+}
+
 export function renderAiDebugHud({
   ctx,
   width,
@@ -3734,22 +5209,31 @@ export function renderAiDebugHud({
   audioLevel = 0,
   appVersion = APP_VERSION,
   textOnly = false,
+  // v8.1.10: bands = computeAiHudBands(...) を渡すと「外付け」レイアウト。
+  // キャンバスの高さ = 上の帯 + ステージ + 下の帯 で、帯はステージに重ならない。
+  // 呼び出し側がステージを y = bands.top に描いておくこと。省略時は従来どおり
+  // ステージの上に重ね描きする（状態の印の行は出さない）。
+  bands = null,
+  stateMark = null,
 }) {
-  const s = width / STAGE_WIDTH; // scales cleanly for both 360x640 and 720x1280
+  const outside = Boolean(bands && bands.top > 0 && bands.bottom > 0);
+  const s = outside ? bands.scale : width / STAGE_WIDTH; // scales cleanly for both 360x640 and 720x1280
   ctx.save();
   ctx.filter = 'none';
   ctx.globalCompositeOperation = 'source-over';
   ctx.globalAlpha = 1;
 
   // --- TOP TELEMETRY BANNER ---
-  const topH = Math.round(176 * s);
-  ctx.fillStyle = 'rgba(9, 9, 11, 0.88)';
+  const topH = outside ? bands.top : Math.round(176 * s);
+  ctx.fillStyle = outside ? '#09090b' : 'rgba(9, 9, 11, 0.88)';
   ctx.fillRect(0, 0, width, topH);
   ctx.strokeStyle = '#38bdf8';
   ctx.lineWidth = Math.max(1.5, 2 * s);
+  // v8.1.10: 外付けでは境界線を帯の内側に引く（線の半分がステージへはみ出さないように）
+  const topLineY = outside ? topH - ctx.lineWidth / 2 : topH;
   ctx.beginPath();
-  ctx.moveTo(0, topH);
-  ctx.lineTo(width, topH);
+  ctx.moveTo(0, topLineY);
+  ctx.lineTo(width, topLineY);
   ctx.stroke();
 
   const safeBpm = Math.max(40, Number(bpm) || 128);
@@ -3825,16 +5309,55 @@ export function renderAiDebugHud({
     });
   }
 
+  // v8.1.10: 状態の印（どのプロジェクトのどの状態か）。上の帯の最下段に3行。
+  // 引き継ぎテキスト先頭の印と同じ文字列（formatAiStateMarkHudLines）を出す。
+  if (outside) {
+    const markTop = Math.round(AI_HUD_TOP_BASE_PX * s);
+    ctx.fillStyle = 'rgba(88, 28, 135, 0.55)';
+    ctx.fillRect(0, markTop, width, topH - markTop);
+    ctx.strokeStyle = 'rgba(232, 121, 249, 0.7)';
+    ctx.lineWidth = Math.max(1, 1.5 * s);
+    ctx.beginPath();
+    ctx.moveTo(0, markTop);
+    ctx.lineTo(width, markTop);
+    ctx.stroke();
+    const markLines = formatAiStateMarkHudLines(stateMark);
+    const padX = Math.round(14 * s);
+    const maxW = width - padX * 2;
+    const fitText = (txt) => {
+      if (ctx.measureText(txt).width <= maxW) return txt;
+      let lo = 0;
+      let hi = txt.length;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (ctx.measureText(`${txt.slice(0, mid)}…`).width <= maxW) lo = mid;
+        else hi = mid - 1;
+      }
+      return `${txt.slice(0, lo)}…`;
+    };
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.font = `bold ${Math.round(24 * s)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.fillStyle = '#f5d0fe';
+    ctx.fillText(fitText(markLines[0]), padX, markTop + Math.round(6 * s));
+    ctx.font = `600 ${Math.round(19 * s)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.fillStyle = '#e4e4e7';
+    ctx.fillText(fitText(markLines[1]), padX, markTop + Math.round(36 * s));
+    ctx.fillStyle = '#fde68a';
+    ctx.fillText(fitText(markLines[2]), padX, markTop + Math.round(61 * s));
+  }
+
   // --- BOTTOM AUDIO WAVEFORM WINDOW (-1.5s .. +1.5s) & ENERGY METER ---
-  const botH = Math.round(112 * s);
+  const botH = outside ? bands.bottom : Math.round(112 * s);
   const botTop = height - botH;
-  ctx.fillStyle = 'rgba(9, 9, 11, 0.88)';
+  ctx.fillStyle = outside ? '#09090b' : 'rgba(9, 9, 11, 0.88)';
   ctx.fillRect(0, botTop, width, botH);
   ctx.strokeStyle = '#f43f5e';
   ctx.lineWidth = Math.max(1.5, 2 * s);
+  const botLineY = outside ? botTop + ctx.lineWidth / 2 : botTop;
   ctx.beginPath();
-  ctx.moveTo(0, botTop);
-  ctx.lineTo(width, botTop);
+  ctx.moveTo(0, botLineY);
+  ctx.lineTo(width, botLineY);
   ctx.stroke();
 
   const energyPct = Math.round(Math.max(0, Math.min(1, audioLevel)) * 100);

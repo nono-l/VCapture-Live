@@ -1,13 +1,13 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import htm from 'htm';
-import { Icons } from './icons.js?ver=8.1.1';
-import { TRANSLATION_FEEDBACK_DISCORD_URL, getLocale } from './i18n.js?ver=8.1.1';
+import { Icons } from './icons.js?ver=8.2.0';
+import { TRANSLATION_FEEDBACK_DISCORD_URL, getLocale } from './i18n.js?ver=8.2.0';
 import {
   APP_VERSION,
   DISMISS_STORAGE_KEY,
   RELEASE_HISTORY,
   AI_FULL_SPEC_TEXT,
-} from './releaseNotes.js?ver=8.1.1';
+} from './releaseNotes.js?ver=8.2.0';
 
 const html = htm.bind(React.createElement);
 

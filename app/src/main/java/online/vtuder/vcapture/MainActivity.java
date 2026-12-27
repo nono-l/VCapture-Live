@@ -80,7 +80,7 @@ public class MainActivity extends Activity implements Input.Listener {
             if(input!=null)disconnect("配信画面で USB を選択してください");
             startActivity(new Intent(this,LiveActivity.class));
         });live.setTextColor(MINT);add(page,live,16,47);
-        Button multi=button("切替配信　 /　 動画・画面・STUDIO   ›",0xff223652,v->{
+        Button multi=button("切替配信　 /　 動画・画面・iPhone・STUDIO   ›",0xff223652,v->{
             if(busy())return;
             if(input!=null)disconnect("USB を切断しました");
             startActivity(new Intent(this,StudioActivity.class).putExtra("switch",true));
@@ -90,6 +90,11 @@ public class MainActivity extends Activity implements Input.Listener {
             if(input!=null)disconnect("USB を切断しました");
             startActivity(new Intent(this,StudioActivity.class));
         });studio.setTextColor(0xffffc5bd);add(page,studio,8,48);
+        Button roomProbe=button("SHOWROOM　他ルーム受信テスト  ›",PANEL,v->{
+            if(busy())return;
+            if(Broadcast.active!=null){toast("配信終了後、またはリハーサルのコメント一覧からお試しください");return;}
+            RoomPanel.probe(this);
+        });roomProbe.setTextColor(MINT);add(page,roomProbe,8,46);
         Button versions=button("STUDIO の更新　 /　 ZIP から入れ替え   ›",PANEL,v->{
             if(busy())return;
             if(Broadcast.active!=null){toast("配信終了後に更新してください");return;}
@@ -163,7 +168,7 @@ public class MainActivity extends Activity implements Input.Listener {
         });
         add(page,demo,16,48);
         TextView help=label("使い方と保存について   ›",14,MINT,true);help.setOnClickListener(v->help());add(page,help,16,44);
-        add(page,label("VERMILION STUDIO   /   PROJECT ZIP      •      v0.8.6",10,MUTED,false),6,-1);
+        add(page,label("VERMILION STUDIO   /   PROJECT ZIP      •      v0.8.15",10,MUTED,false),6,-1);
     }
     private void help(){
         new AlertDialog.Builder(this).setTitle("V Capture").setMessage("1　HDMIをUVC対応ボードに入力し、AndroidのUSB端子につなぎます。映像の権限とUSB接続を許可します。\n\n2　USB音声を録るにはマイク権限が必要です。USB入力を確認できないときは「音声　なし」で録画できます。\n\n3　録画中は画面を開いたままにします。別アプリに移ると録画を終了します。\n\n4　録画一覧で「加工・保存」を選び、ZIPを保存します。VERMILION STUDIOでプロジェクトとして読み込みます。\n\n録画はアプリ内に残ります。削除は各素材の「…」から。アンインストール前にZIPを保存してください。\n\nUVCAndroid 1.0.13 / UVCCamera / libcommon\nライセンスはAPK内の assets に収録。").setPositiveButton("閉じる",null).show();

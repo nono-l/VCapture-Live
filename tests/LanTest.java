@@ -19,12 +19,23 @@ public class LanTest {
     }
     public static void main(String[] args)throws Exception{
         simulate();
-        LanServer lan=new LanServer(InetAddress.getByName("127.0.0.1"),24);
+        Path transfer=Files.createTempDirectory(Path.of("."),"received-");
+        LanServer lan=new LanServer(InetAddress.getByName("127.0.0.1"),24,new UploadHost(transfer));
+        Files.writeString(Path.of("destination"),transfer.toString());
         check(!lan.local(InetAddress.getByName("127.0.1.1")));
         String url;
         try(LanServer session=lan;Movie m=new Movie(new FileInputStream("video.mp4"))){
             lan.open(n->new FileInputStream("../../app/src/main/assets/"+n),2);
             url=lan.url;
+            // Only this loopback test approves the named synthetic file.
+            Thread operator=new Thread(()->{
+                while(lan.url!=null){
+                    LanUpload.Offer o=lan.uploads.state();
+                    if(o!=null && o.name.equals("動画デモ.zip") && o.size==2097152)lan.uploads.approve(o);
+                    try{Thread.sleep(100);}catch(InterruptedException end){return;}
+                }
+            });
+            operator.setDaemon(true);operator.start();
             Files.writeString(Path.of("address"),url);
             Show show=new Show();show.net.rehearse();show.net.tap=session;
             show.net.setShowroom(true,false);

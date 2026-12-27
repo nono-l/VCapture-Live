@@ -7,9 +7,22 @@ import java.security.SecureRandom;
 import java.util.*;
 import java.util.concurrent.*;
 
-/** Short-lived, address-bound, token-scoped local preview. No disk access, proxy or RTMP credentials. */
+/** Short-lived, address-bound, token-scoped local preview. No stored files are served. */
 final class LanServer implements Publisher.Tap,Closeable {
+    interface Control extends Closeable {
+        Result request(String verb,String path,String peer,String host,String[] headers);
+    }
+    static final class Result {
+        final String status,type;final byte[] data;
+        Result(String status,String type,byte[] data){this.status=status;this.type=type;this.data=data;}
+    }
+    private Control control;
+    synchronized void remote(Assets assets,Control controller)throws IOException{
+        control=controller;
+        open(assets,1);
+    }
     interface Assets {InputStream read(String name)throws IOException;}
+    final LanUpload uploads;
     private final InetAddress ip;
     private final int prefix;
     final LanStats stats=new LanStats();
@@ -21,7 +34,9 @@ final class LanServer implements Publisher.Tap,Closeable {
     private String host,root;
     private LanMux mux;
     private byte[] html,js;
-    LanServer(InetAddress address,int bits){
+    LanServer(InetAddress address,int bits){this(address,bits,null);}
+    LanServer(InetAddress address,int bits,LanUpload.Storage storage){
+        uploads=new LanUpload(storage);
         if(!(address instanceof Inet4Address) || !(address.isSiteLocalAddress() || address.isLoopbackAddress()) || bits<1 || bits>32)
             throw new IllegalArgumentException();
         ip=address;prefix=bits;
@@ -35,7 +50,8 @@ final class LanServer implements Publisher.Tap,Closeable {
     }
     synchronized void open(Assets assets,int interval)throws IOException{
         if(stopped)throw new EOFException();
-        html=load(assets,"index.html");js=load(assets,"hls.js");mux=new LanMux(interval);
+        html=load(assets,control==null?"index.html":"remote.html");js=load(assets,"hls.js");
+        if(control==null)mux=new LanMux(interval);
         byte[] secret=new byte[16];new SecureRandom().nextBytes(secret);
         StringBuilder token=new StringBuilder("/");
         for(byte x:secret)token.append(String.format(Locale.US,"%02x",x&255));
@@ -89,6 +105,25 @@ final class LanServer implements Publisher.Tap,Closeable {
             if(!host.equals(line.substring(5).trim()))return;
             valid++;
         }
+        if(control!=null){
+            if(valid!=1 || !req[1].startsWith(root))return;
+            String action=req[1].substring(root.length());
+            boolean head=req[0].equals("HEAD");
+            if((head || req[0].equals("GET")) && (action.isEmpty() || action.equals("hls.js"))){
+                boolean page=action.isEmpty();
+                respond(s,head,"200 OK",page?"text/html; charset=utf-8":"application/javascript",page?html:js);
+            }else{
+                Result result=control.request(req[0],action,s.getInetAddress().getHostAddress(),host,lines);
+                if(result==null)respond(s,head,"404 Not Found","text/plain",new byte[0]);
+                else respond(s,head,result.status,result.type,result.data);
+            }
+            return;
+        }
+        if(valid==1 && req[0].equals("POST") && req[1].startsWith(root+"files/")){
+            LanUpload.Reply reply=uploads.handle(req[1].substring(root.length()+6),host,lines,s,in);
+            respond(s,false,reply.status,"text/plain; charset=utf-8",reply.body.getBytes(StandardCharsets.UTF_8));
+            return;
+        }
         boolean head=req[0].equals("HEAD");
         String path=valid==1 && (head || req[0].equals("GET")) && req[1].startsWith(root)?req[1].substring(root.length()):"-";
         String type="text/plain";byte[] body=null;
@@ -104,6 +139,9 @@ final class LanServer implements Publisher.Tap,Closeable {
         default:body=mux.get(path);type="video/mp2t";
         }
         String status=body==null?"404 Not Found":"200 OK";if(body==null)body=new byte[0];
+        respond(s,head,status,type,body);
+    }
+    private void respond(Socket s,boolean head,String status,String type,byte[] body)throws IOException{
         String header="HTTP/1.1 "+status+"\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n"+
             "X-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self'; media-src 'self' blob:; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'\r\n"+
             "Content-Type: "+type+"\r\nContent-Length: "+body.length+"\r\n\r\n";
@@ -113,7 +151,7 @@ final class LanServer implements Publisher.Tap,Closeable {
     String report(){return stats.report(LanStats.now());}
     public synchronized void close(){
         if(stopped)return;
-        stopped=true;url=null;
+        stopped=true;url=null;uploads.close();if(control!=null)shut(control);
         if(listener!=null)shut(listener);
         for(Socket s:connections)shut(s);
         pool.shutdownNow();

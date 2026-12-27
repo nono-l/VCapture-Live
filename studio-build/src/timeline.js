@@ -1,9 +1,9 @@
 import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import htm from 'htm';
-import { Icons } from './icons.js?ver=8.1.1';
-import { guardDelete } from './deleteGuard.js?ver=8.1.1';
-import { LANE_NAMES, LANE_COLORS, getClipZIndex } from './renderer.js?ver=8.1.1';
-import { playheadBus } from './playheadBus.js?ver=8.1.1';
+import { Icons } from './icons.js?ver=8.2.0';
+import { guardDelete } from './deleteGuard.js?ver=8.2.0';
+import { LANE_NAMES, LANE_COLORS, getClipZIndex } from './renderer.js?ver=8.2.0';
+import { playheadBus } from './playheadBus.js?ver=8.2.0';
 
 const html = htm.bind(React.createElement);
 
@@ -259,6 +259,8 @@ const TimelineClipItem = React.memo(function TimelineClipItem({
                                 ${clip.springFollow?.enabled && html`<span className="text-[8px] shrink-0" title="揺れモノ物理追従ON">🎀</span>`}
                                 ${clip.autoEyeSaccade?.enabled && html`<span className="text-[8px] shrink-0" title="瞳の自動視線ON">👀</span>`}
                                 ${Array.isArray(clip.assetSwaps) && clip.assetSwaps.length > 0 && html`<span className="px-0.5 rounded bg-fuchsia-500/35 text-fuchsia-200 text-[7px] font-mono shrink-0" title="差分切替点数">⚡${clip.assetSwaps.length}</span>`}
+                                ${clip.swapMorph?.enabled && html`<span className="text-[8px] shrink-0" title="切り替えを変形でつなぐON">🌀</span>`}
+                                ${clip.dye?.enabled && html`<span className="text-[8px] shrink-0" title="色を染めるON">🎨</span>`}
                                 <span className="truncate">${clip.isRig ? (clip.rigName || clip.id) : clip.textStyle?.text ? clip.textStyle.text.split(/\r?\n/)[0] : clip.shapeStyle ? `図形:${clip.shapeStyle.type}` : asset?.name || 'CLIP'}</span>
                               </div>
 

@@ -8,7 +8,7 @@
  * - 書き出し完了・ユーザーによる中止で消す。エラーや再読み込みのときは残す
  * - IndexedDB が使えない／容量不足などで失敗したら、途中保存なしで普通に書き出す
  */
-import { APP_VERSION } from './releaseNotes.js?ver=8.1.1';
+import { APP_VERSION } from './releaseNotes.js?ver=8.2.0';
 
 const DB_NAME = 'vermilion_export_resume';
 const DB_VER = 1;

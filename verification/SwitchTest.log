@@ -1,0 +1,13 @@
+PASS private preview, volume, mute, unmute without backlog, sender gain, flush, gap, failure, reconnect guard
+PASS microphone mixed independently with iPhone sound, voice retained when iPhone muted
+PASS simulated iPhone: PIN privacy, delayed pairing, local preview gate, still frame, rotation, no program audio, disconnect, timeout, failed start, stale callbacks, aspect ratio
+PASS four project changes, standby frame gate, audio isolation, delayed first frame
+Using native AAC-ELD decoder test output
+PASS real SwitchDesk, simulated Android inputs, two failures recovered
+映像 96 フレーム / 音声 563 パケット  RTMP TX 100321 B / 12091 ms  平均 66 kbps 直近安定時 60 kbps 最大書込 20 ms  V=11875 A=11989 ms
+video 96 packets, monotone timestamps
+audio 563 packets, monotone timestamps
+PASS one loopback RTMP connection, 12 scenes including simulated iPhone, no gaps
+PASS no phone signals during preview
+PASS 44.1 -> 48 kHz, RTMP stereo tones [550 880] Hz
+PASS no phone signals during standby

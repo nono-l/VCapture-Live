@@ -80,6 +80,9 @@ export async function createParallelFrameRenderer({
   height,
   stageWidth = null,
   stageHeight = null,
+  bpm = null, // v8.1.6: beatMod 用
+  beatOffset = null, // v8.1.6: beatMod 用
+  effectSets = null, // v8.1.7: エフェクトセット
   totalFrames,
   frameInput, // (i) => null（メインで描くフレーム：イントロ等）| { t, energy, vocal }
   renderOnMain, // (i) => canvas（メインスレッドで描いた結果）
@@ -134,12 +137,16 @@ export async function createParallelFrameRenderer({
       // ワーカー側の renderer 状態へ反映させる (width/height は出力px)。
       stageWidth,
       stageHeight,
+      // v8.1.6: beatMod 用の拍コンテキストも渡す。
+      bpm,
+      beatOffset,
+      effectSets: effectSets ? structuredClone(effectSets) : null,
       mutedLanes,
       soloLanes,
       soloGroupIds,
       bgConfig: structuredClone(bgConfig),
     };
-    const url = new URL('./exportRenderWorker.js?ver=8.1.1', import.meta.url);
+    const url = new URL('./exportRenderWorker.js?ver=8.2.0', import.meta.url);
     for (let k = 0; k < n; k++) {
       const worker = new Worker(url, { type: 'module' });
       workers.push({ worker, busy: 0 });

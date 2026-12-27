@@ -15,14 +15,14 @@
  * の形で正規化され、メイン音源とそのミラー素材では「同じオブジェクト」を
  * 共有する (映像側のミュート表示とベイク音量が常時連動する)。
  */
-import { createNocturneCore } from './nocturneCore.js?ver=8.1.1';
+import { createNocturneCore } from './nocturneCore.js?ver=8.2.0';
 import {
   DEVICE_FILE_KEYS,
   deleteDeviceFile,
   getDeviceFile,
   getDeviceFileMeta,
   putDeviceFile,
-} from './midiBankStore.js?ver=8.1.1';
+} from './midiBankStore.js?ver=8.2.0';
 
 let coreSingleton = null;
 export function getNocturneCore() {
@@ -114,22 +114,79 @@ export function isMidiFileName(name) {
 }
 
 // ---------------------------------------------------------------------------
-// SF2 バンクと背景画の解決 (v8.1.1: 端末内登録方式)
+// SF2 バンクと背景画の解決 (v8.1.1: 端末内登録方式 / v8.1.2: ハブ共通素材)
 // ---------------------------------------------------------------------------
 // v8.1.0 まではプラグイン同梱の assets/nocturne/ を fetch していたが、
 // 実サーバーへ同梱フォルダが展開されず 404 になり MIDI が鳴らなかった。
 // v8.1.1 からは「ユーザーが一度 .sf2 を選んだら端末内 (IndexedDB) に
 // 保持し、それを使う」方式に移行する (midiBankStore.js)。
-// 解決の優先順位は「端末内コピー → サーバー fetch (従来経路の
-// フォールバック)」。バンク登録は端末ローカルの状態であり、
-// プロジェクトには含まれない。
+// v8.1.2 では取得先にバーミリオンハブの共通素材 (オリジンルート直下の
+// /shared/TimGM6mb.sf2) を追加した。ハブ配下 (versions/<版>/) でも
+// WordPress (/vs/) でも、同じドメインなら絶対パスで届く。
+// 解決の優先順位は「端末内コピー → 自分のサーバーの assets/nocturne/ →
+// ハブ共通素材 /shared/ → 未登録の案内 (ファイル選択)」。
+// ハブやサーバーから取得したバンクは端末内登録とは扱わない (設定画面の
+// 「登録済み」は利用者が登録したファイルだけを指し、削除の意味を保つ)。
+// 取得済みバンクは parsedBank に保持されるため、再取得はページを
+// 開くたびに最大で一度だけになる。バンク登録は端末ローカルの状態
+// であり、プロジェクトには含まれない。
 let bankPromise = null;
 let bankOverride = null; // テスト用: readBank 済みバンクを直接差す
-let parsedBank = null; // 解決済みのパース結果 (端末・サーバーのどちらか)
-let parsedBankSource = null; // 'device' | 'server'
+let parsedBank = null; // 解決済みのパース結果 (端末・サーバー・ハブのどれか)
+let parsedBankSource = null; // 'device' | 'server' | 'hub'
 
 export function setMidiBankForTest(bank) {
   bankOverride = bank || null;
+}
+
+// v8.1.3: ベイクのフェーズ記録用シンク。audio.js がメイン音源イベント
+// シンク（センチネル＋デバッグログ）へ中継する。ベイク処理そのものには
+// 一切関与せず、「危険な await の直前」に同期で呼ばれる記録専用。
+let midiBakeEventSink = null;
+export function setMidiBakeEventSink(fn) {
+  midiBakeEventSink = typeof fn === 'function' ? fn : null;
+}
+function emitBakeEvent(text) {
+  if (!midiBakeEventSink) return;
+  try {
+    midiBakeEventSink(text);
+  } catch (_) {}
+}
+
+/** 現在解決済みバンクの出所 ('device' | 'server' | 'hub' | null)。 */
+export function getParsedBankSource() {
+  return parsedBankSource;
+}
+
+const BANK_SOURCE_LABELS = { device: '端末内', server: '自サーバー', hub: 'ハブ' };
+
+/**
+ * v8.1.3: バンク取得 fetch のタイムアウト（60秒）。接続が応答のないまま
+ * stall するとブラウザの TCP タイムアウト（分単位）まで返ってこず、
+ * 「デコード中」が永遠に終わらない見た目になっていた。タイムアウトは
+ * 理由つきの失敗として投げ、既存の失敗表示に乗せる。
+ */
+export const MIDI_BANK_FETCH_TIMEOUT_MS = 60000;
+async function fetchBankWithTimeout(url, timeoutMs = MIDI_BANK_FETCH_TIMEOUT_MS) {
+  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  if (!ctl) return fetch(url);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try {
+      ctl.abort();
+    } catch (_) {}
+  }, timeoutMs);
+  try {
+    return await fetch(url, { signal: ctl.signal });
+  } catch (e) {
+    if (timedOut) {
+      throw new Error(`音源バンクの取得がタイムアウトしました (${Math.round(timeoutMs / 1000)}秒)`);
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** SF2 の署名 (RIFF + sfbk) を持つか。 */
@@ -180,11 +237,11 @@ export async function loadMidiBank() {
           // 端末内コピーが壊れている場合はサーバー取得へ落とす。
         }
       }
-      // 2) サーバー fetch (従来経路のフォールバック)。
+      // 2) 自分のサーバー fetch (従来経路)。
       let fetchError = null;
       try {
         const url = new URL('../nocturne/TimGM6mb.sf2', import.meta.url);
-        const res = await fetch(url);
+        const res = await fetchBankWithTimeout(url);
         if (!res.ok) throw new Error(`サウンドフォントの読み込みに失敗しました (${res.status})`);
         const data = await res.arrayBuffer();
         const bank = parseSf2Bank(data);
@@ -194,8 +251,21 @@ export async function loadMidiBank() {
       } catch (e) {
         fetchError = e;
       }
+      // 3) バーミリオンハブの共通素材 (オリジンルート /shared/)。
+      // ハブが無い環境では 404 になるだけで、静かに次の候補 (案内) へ進む。
+      try {
+        const res = await fetchBankWithTimeout('/shared/TimGM6mb.sf2');
+        if (!res.ok) throw new Error(`ハブの共通素材からサウンドフォントを取得できませんでした (${res.status})`);
+        const data = await res.arrayBuffer();
+        const bank = parseSf2Bank(data);
+        parsedBank = bank;
+        parsedBankSource = 'hub';
+        return bank;
+      } catch (e) {
+        fetchError = e;
+      }
       const err = new Error(
-        `MIDI音源バンクが未登録で、サーバーからも取得できませんでした${fetchError ? `（${fetchError.message}）` : ''}。設定の「MIDI音源バンク」から .sf2 ファイルを登録してください`
+        `MIDI音源バンクが未登録で、サーバー・ハブからも取得できませんでした${fetchError ? `（${fetchError.message}）` : ''}。設定の「MIDI音源バンク」から .sf2 ファイルを登録してください`
       );
       err.code = 'MIDI_BANK_MISSING';
       throw err;
@@ -245,14 +315,17 @@ export async function removeMidiBank() {
 }
 
 // ---------------------------------------------------------------------------
-// MIDI ステージ背景画 (端末内登録。無ければ背景なしで成立する)
+// MIDI ステージ背景画 (無ければ背景なしで成立する)
 // ---------------------------------------------------------------------------
 // 背景画は装飾であり、ベイク (音) には関与しない。同梱を外した v8.1.1
-// では、バンクと同じ端末内登録に乗せる。未登録・読み込み前・消失時は
-// 背景なし (stage 側は img.width=0 で背景描画を省き、暗色の地と手続き的
-// な星空で成立する) に倒す。登録・削除・読み込み完了のたびに
-// nightBgRevision を進め、ステージ描画キャッシュ (renderMidiStageCanvas
-// の bgKey) を失効させて次フレームから差し替える。
+// では、バンクと同じ端末内登録に乗せた。v8.1.2 ではバンクと同じ解決順
+// (端末内 → 自分のサーバーの assets/nocturne/night.png → ハブ共通素材
+// /shared/night.png) で自動取得も試す。どこにも無い・読み込み前・消失
+// 時は背景なし (stage 側は img.width=0 で背景描画を省き、暗色の地と
+// 手続き的な星空で成立する) に倒す。サーバー／ハブから取得した画像は
+// 端末内登録とは扱わず、メモリ内にだけ保持する。登録・削除・読み込み
+// 完了のたびに nightBgRevision を進め、ステージ描画キャッシュ
+// (renderMidiStageCanvas の bgKey) を失効させて次フレームから差し替える。
 const EMPTY_BG = { width: 0, height: 0 };
 let nightImage = null;
 let nightBgRevision = 0;
@@ -295,15 +368,35 @@ export async function ensureNightBackground() {
   nightBgLoadState = 'loading';
   nightBgLoadPromise = (async () => {
     try {
+      // 1) 端末内コピー (最優先)。
       const stored = await getDeviceFile(DEVICE_FILE_KEYS.MIDI_STAGE_BG);
-      if (!stored?.blob) {
-        nightBgLoadState = 'absent';
-        return null;
+      if (stored?.blob) {
+        nightImage = await decodeImageBlob(stored.blob);
+        nightBgLoadState = 'ready';
+        nightBgRevision++;
+        return nightImage;
       }
-      nightImage = await decodeImageBlob(stored.blob);
-      nightBgLoadState = 'ready';
-      nightBgRevision++;
-      return nightImage;
+      // 2) 自分のサーバー (assets/nocturne/night.png) → 3) ハブ共通素材
+      // (/shared/night.png)。失敗は静かに次の候補へ進む。
+      const candidates = [
+        new URL('../nocturne/night.png', import.meta.url),
+        '/shared/night.png',
+      ];
+      for (const url of candidates) {
+        try {
+          const res = await fetch(url);
+          if (!res.ok) continue;
+          const blob = await res.blob();
+          nightImage = await decodeImageBlob(blob);
+          nightBgLoadState = 'ready';
+          nightBgRevision++;
+          return nightImage;
+        } catch (_) {
+          // この候補は使えない。次の候補へ。
+        }
+      }
+      nightBgLoadState = 'absent';
+      return null;
     } catch (_) {
       // 壊れている・消えた場合は背景なしに倒す (次回は再試行する)。
       nightBgLoadState = 'idle';
@@ -366,7 +459,15 @@ export async function removeMidiStageBackground() {
 export async function bakeMidiSong(song, settings, opts = {}) {
   const core = getNocturneCore();
   const { upper, lastAt, clamp } = core;
+  // v8.1.3: フェーズ記録（ベイクの数学・スケジューリングには触れない）。
+  // 各行は危険な await の「直前」に同期で書く。固まった場合、最後に
+  // 残った行が固まったフェーズを指す。
+  const bakeNow = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+  emitBakeEvent('[音源] バンク解決開始');
+  const bankT0 = bakeNow();
   const bank = opts.bank || (await loadMidiBank());
+  const bankSource = opts.bank ? 'provided' : BANK_SOURCE_LABELS[parsedBankSource] || parsedBankSource || '不明';
+  emitBakeEvent(`[音源] バンク解決完了: 出所=${bankSource}, ${((bakeNow() - bankT0) / 1000).toFixed(1)}秒`);
   const sampleRate = opts.sampleRate || 48000;
   const OAC =
     opts.OfflineAudioContextImpl ||
@@ -467,7 +568,11 @@ export async function bakeMidiSong(song, settings, opts = {}) {
       voices.push({ src, startAt: st, stopAt: st + len + rel + 0.02 });
     }
   };
+  emitBakeEvent(`[音源] スケジューリング開始: ノート ${(song.notes || []).length} 件`);
+  const schedT0 = bakeNow();
   for (const n of song.notes) playNote(n);
+  emitBakeEvent(`[音源] スケジューリング完了: 声 ${voices.length} 件, ${((bakeNow() - schedT0) / 1000).toFixed(1)}秒`);
+  emitBakeEvent(`[音源] レンダリング開始: ${renderSec.toFixed(1)}秒 @${sampleRate}Hz`);
   return ctx.startRendering();
 }
 

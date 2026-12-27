@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>コメントリモコン | V Capture Live</title>
+<style>
+:root{color-scheme:dark;--mint:#86ead1;--gold:#ffd189;--muted:#a8b6c9;--panel:#182433;--line:#2b3949}
+*{box-sizing:border-box}body{margin:0;background:#0c131d;color:#f5f8ff;font:15px/1.55 system-ui,sans-serif}
+main{max-width:690px;margin:auto;padding:0 14px 60px}button,input{font:inherit;border:0;border-radius:11px;min-height:44px}
+button{background:#28384a;color:#f2f7ff;font-size:14px;font-weight:600;padding:8px 13px;touch-action:manipulation;cursor:pointer}
+button:active{transform:scale(.97)}button:disabled{opacity:.42;cursor:default}button.primary,button[aria-pressed=true]{background:var(--mint);color:#092b27}
+[hidden]{display:none!important}.row{display:flex;gap:8px;align-items:center}.spread{justify-content:space-between}header{padding:16px 0 12px;font-weight:700}
+#link,#mode,small,time,p{color:var(--muted);font-size:13px;font-weight:400}#link.ok{color:var(--mint)}#link.bad,#warn{color:#ffb398}
+h1{font-size:22px;margin:0 0 6px}p{margin:6px 0 12px}.box,article{padding:15px;background:var(--panel);border-radius:16px}
+#pair{max-width:400px;margin:10vh auto 0;padding:24px}#pin{width:100%;padding:10px;border:1px solid #43647c;background:#0d1724;font-size:28px;text-align:center;letter-spacing:.22em}
+#enter{width:100%;margin:12px 0 0}#warn{display:block;padding-top:6px;font-size:13px}
+#top{padding:12px 14px}#status{font-size:13px;color:var(--mint)}#counts{font-size:14px;white-space:pre-line;font-weight:600;margin:4px 0 10px}
+#watch,#pause{flex:1;white-space:nowrap;font-size:13px;padding:7px}#pause{color:var(--gold)}#monitor{margin-top:12px}
+video{width:100%;display:block;max-height:32vh;background:black;border-radius:12px}
+#vstate{display:block;margin:6px 0;color:var(--gold);font-size:13px}
+nav{position:sticky;top:0;z-index:2;background:#0c131dfa;padding:12px 0 8px}
+#filters{gap:4px}#filters button{flex:1;padding:7px 2px;font-size:13px;white-space:nowrap}
+#filters button:nth-child(2){flex:1.4}#filters button:last-child{flex:1.35}
+#mode{padding-top:6px}#notice{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);width:max-content;max-width:94%;border-radius:12px;padding:11px 14px;background:#eff7ff;color:#102133;z-index:5;font-size:14px;box-shadow:0 5px 20px #0006}
+article{margin-bottom:10px;padding:12px 14px;overflow-wrap:anywhere}article.gift{background:#282621}
+article.on{box-shadow:inset 0 0 0 2px var(--mint)}strong{color:var(--mint);flex:1;font-size:14px}
+.gift strong,.gift .content{color:var(--gold)}.gift .content{font-weight:bold}
+time{font-size:12px;white-space:nowrap}.content{white-space:pre-line;font-size:17px;margin:6px 0}
+.buttons{justify-content:flex-end;margin-top:10px}.buttons button{min-width:82px}
+.buttons .show{color:var(--mint);border:1px solid #3f6c68;background:#172f35}
+.buttons .hide{background:var(--mint);color:#0a2e2a}
+small{display:block}article small{white-space:pre-line}.art{width:54px;height:54px;object-fit:contain;float:left;margin:8px 12px 4px 0}
+#empty{padding:38px 17px;text-align:center;white-space:pre-line;color:var(--muted)}
+#pager{padding:6px 0}#summary{color:var(--muted);font-size:13px}#desk.offline button{pointer-events:none;opacity:.4}
+@media(min-width:560px){article{padding:15px 18px}.buttons button{min-width:110px}}
+#switches{margin-top:8px}#switches button,#apply,#erase{flex:1;padding:7px 3px;font-size:13px}
+#mic.live{color:#ffe6dd;background:#873528}#micHint{margin-top:6px}
+#edit{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+#air{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--gold)}
+#draft{display:block;width:100%;background:#0d1724;color:inherit;border:1px solid #43647c;border-radius:10px;resize:vertical;padding:9px;font:16px/1.4 system-ui;margin:8px 0 0}
+#edit label{display:flex;align-items:center;gap:4px;font-size:14px;min-height:44px}
+#edit input{margin:0;min-height:18px;width:18px;accent-color:var(--mint)}
+</style>
+<main>
+<header class="row spread"><span>V Capture Live　リモコン</span><span id="link">未接続</span></header>
+<form class="box" id="pair" autocomplete="off">
+<h1>配信スマホに接続</h1>
+<p>QRの下に表示される6桁の接続番号を入力してください。</p>
+<input id="pin" type="text" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" aria-label="接続番号">
+<button class="primary" id="enter">接続する</button>
+<output id="warn"></output>
+<p>「映す」を押すと、コメントやギフトが配信映像に表示されます。信頼できるWi-Fiで使用してください。</p>
+</form>
+<div id="desk" hidden>
+<div class="box" id="top">
+<div id="status"></div><div id="counts"></div>
+<div class="row"><button id="watch">▶ 映像を見る</button><button id="pause" hidden>コメント表示停止</button></div>
+<div class="row" id="switches"><button id="mic" disabled>マイク確認中</button><button id="expand" aria-expanded="false" aria-controls="edit">テロップ ▾</button></div>
+<small id="micHint"></small>
+<div id="edit" hidden>
+<small id="air"></small>
+<textarea id="draft" rows="3" maxlength="90" aria-label="テロップ原稿" placeholder="テロップを入力（3行まで）"></textarea>
+<div class="row spread"><label><input id="upper" type="checkbox">上に表示</label><label><input id="large" type="checkbox">大きく</label><small id="limit"></small></div>
+<div class="row"><button id="apply" class="primary">映像に表示</button><button id="erase">非表示</button></div>
+</div>
+<div id="monitor" hidden><video muted controls playsinline preload="none"></video><output id="vstate"></output><small>送出映像の確認用です。数秒遅れます。音を出すときはイヤホンを使用してください。</small></div>
+</div>
+<nav>
+<div class="row" id="filters"><button data-kind="0" aria-pressed="true">すべて</button><button data-kind="1">コメント</button><button data-kind="2">ギフト</button><button id="done">対応済み</button></div>
+<div id="mode"></div>
+</nav>
+<div id="empty"></div>
+<div id="rows"></div>
+<div class="row spread" id="pager" hidden><button id="newer">新しい方へ</button><span id="summary"></span><button id="older">古い方へ</button></div>
+<p>「済」は手元の対応状況を変更します。SHOWROOMの投稿はそのままです。配信の停止は配信スマホで操作してください。</p>
+</div>
+<output id="notice" role="status" hidden></output>
+</main>
+<script src="hls.js"></script>
+<script>
+'use strict';
+const $=s=>document.querySelector(s),desk=$('#desk'),rows=$('#rows'),link=$('#link'),player=$('video'),watch=$('#watch');
+const storageKey='remote-'+location.pathname;
+let token='',rev='',page=0,kind=0,done=false,seq=0,online=false,busy=false,wait,toastTimer,shownModel;
+let watching=false,videoSeq=0,hls=null,keep,started=false,requested=0;
+try{token=sessionStorage.getItem(storageKey)||''}catch(e){}
+function notice(s){const n=$('#notice');n.textContent=s;n.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>n.hidden=true,3000)}
+async function request(op,extra={}){
+ const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),4500);
+ try{
+  const r=await fetch(op,{method:'POST',cache:'no-store',signal:ctl.signal,headers:{'X-VCapture':'1','X-Remote':token,...extra}});
+  if(!r.ok)throw Error(String(r.status));return await r.text()
+ }finally{clearTimeout(timer)}
+}
+function connection(ok){
+ online=ok;link.textContent=ok?'● 接続中':'再接続中…';link.className=ok?'ok':'bad';
+ desk.classList.toggle('offline',!ok)
+}
+function lost(){
+ connection(false);stopVideo(false);rows.replaceChildren();$('#counts').textContent='';$('#status').textContent='通信が途切れました。操作を休止しています。';
+ $('#empty').textContent='配信が続いている場合はWi-Fiを確認してください。';rev=''
+}
+function begin(){
+ try{sessionStorage.setItem(storageKey,token)}catch(e){}
+ $('#pair').hidden=true;desk.hidden=false;$('#pin').value='';refresh(true)
+}
+$('#pair').onsubmit=async e=>{
+ e.preventDefault();$('#enter').disabled=true;$('#warn').textContent='';
+ try{token=await request('pair',{'X-Pin':$('#pin').value});begin()}
+ catch(e){$('#warn').textContent='接続できません。番号を確認してください。接続済みか5回失敗した場合は、配信側でリモコンを終了して再開してください。'}
+ finally{$('#enter').disabled=false}
+};
+function el(tag,text,cls){
+ const node=document.createElement(tag);if(text!=null)node.textContent=text;if(cls)node.className=cls;return node
+}
+function button(title,op,id,cls){
+ const b=el('button',title,cls);b.dataset.op=op;b.onclick=()=>act(op,id);return b
+}
+const mic=$('#mic'),draft=$('#draft'),upper=$('#upper'),large=$('#large'),expand=$('#expand');
+let dirty=false;
+function validate(){
+ const s=draft.value;
+ $('#limit').textContent=s.length+' / 90';
+ $('#apply').disabled=!s.trim()||s.length>90||s.split('\n').length>3||!shownModel?.canTitle
+}
+for(const field of [draft,upper,large])field.oninput=()=>{dirty=true;validate()};
+expand.onclick=()=>{
+ const edit=$('#edit');edit.hidden=!edit.hidden;expand.setAttribute('aria-expanded',!edit.hidden);label(shownModel)
+};
+function label(m){
+ expand.textContent='テロップ'+(!m.canTitle?' 対象外':(m.caption?' 表示中':'')+($('#edit').hidden?' ▾':' ▴'))
+}
+function drawTools(m){
+ const on=m.mic==='ON',locked=!m.allowMic&&!on;
+ mic.classList.toggle('live',on);
+ mic.disabled=locked||['STARTING','STOPPING'].includes(m.mic);
+ mic.textContent=({ON:'マイクをオフ',OFF:'マイクをオン',MUTED:'消音を解除',STOPPING:'マイク解除中',STARTING:'マイク準備中',FAILED:'マイク再試行'})[m.mic];
+ $('#micHint').textContent='解説マイク '+(({MUTED:'消音中',STARTING:'準備中',STOPPING:'解除中',FAILED:'起動失敗'})[m.mic]||m.mic)+(locked?' · 配信側のQR画面でオンの許可が必要':' · 音量 '+m.voice+'%');
+ expand.disabled=!m.canTitle;label(m);
+ $('#air').textContent=m.caption?'表示中 · '+(m.upper?'上':'下')+(m.large?' · 大':'')+'\n'+m.caption:'現在は非表示です';
+ $('#erase').disabled=!m.caption;$('#apply').textContent=m.caption?'表示を更新':'映像に表示';
+ if(!dirty){draft.value=m.caption;upper.checked=m.upper;large.checked=m.large}
+ validate()
+}
+async function operate(op,headers={}){
+ if(!online||busy||!shownModel)return;
+ busy=true;++seq;clearTimeout(wait);
+ try{
+  const edit=op.startsWith('mic-')?shownModel.micRev:shownModel.titleRev;
+  const reply=await request(op,{'X-Edit':String(edit),...headers});
+  if(reply!=='ok')notice(({locked:'配信側でマイクのオンを許可してください',permission:'配信スマホでマイク権限を許可してください',foreground:'配信スマホで配信画面を開いてください',service:'マイクを開始できません。配信側を確認してください',invalid:'原稿は90文字・3行までです',pass:'この映像には表示できません'})[reply]||'状態が変わりました。最新の表示を確認してください。')
+ }catch(e){notice('通信結果を確認できません。最新の表示を確認してください。')}
+ finally{busy=false;refresh(true)}
+}
+mic.onclick=()=>operate(shownModel.mic==='ON'?'mic-off':'mic-on');
+$('#erase').onclick=()=>{dirty=true;operate('caption-hide')};
+$('#apply').onclick=()=>{
+ try{operate('caption-set',{'X-Caption':encodeURIComponent(draft.value),'X-Upper':upper.checked?'1':'0','X-Large':large.checked?'1':'0'})}
+ catch(e){notice('入力内容を確認してください')}
+};
+function draw(m){
+ shownModel=m;page=m.page;rev=String(m.rev);
+ drawTools(m);
+ $('#status').textContent=(m.trial?'他ルーム受信テスト　':m.test?'リハーサル　':'本番送信中　')+m.state;
+ $('#counts').textContent=m.counts;
+ $('#pause').hidden=!m.overlay;$('#pause').textContent=m.paused?'コメント表示再開':'コメント表示停止';
+ $('#mode').textContent=(m.overlay?(m.paused?'映像への表示を停止中':m.automatic?'自動表示':'選んで映す · 約10秒'):'手元のみ')+'　'+(done?'対応済み':'未対応')+' '+m.count+'件';
+ $('#empty').textContent=m.rows.length?'':m.test&&!m.trial&&!done?'配信側の「見本追加」で試せます。':m.state==='受信オフ'?'配信側の設定からルームを指定し、\n「本番配信中に受信する」をオンにしてください。':'表示する項目はありません';
+ $('#empty').hidden=m.rows.length>0;
+ const existing=new Map([...rows.children].map(c=>[c.dataset.key,c]));
+ const wanted=[];
+ for(const r of m.rows){
+  const key=[r.id,r.shown,r.image,done,m.overlay,m.paused,m.gifts].join('/');
+  if(existing.has(key)){wanted.push(existing.get(key));existing.delete(key);continue}
+  const card=el('article',null,(r.gift?'gift ':'')+(r.shown?'on':''));
+  const head=el('div',null,'row spread');
+  head.append(el('strong',r.name),el('time',new Date(r.at).toLocaleTimeString('ja-JP',{hour12:false})));
+  card.append(head);
+  if(r.image){const img=el('img',null,'art');img.alt='';img.loading='lazy';img.onerror=()=>img.remove();img.src='media/'+token+'/gift-'+r.id;card.append(img)}
+  card.append(el('div',r.text,'content'));if(r.gift)card.append(el('small',r.amount));
+  const actions=el('div',null,'row buttons');
+  if(!done&&m.overlay&&!m.paused&&(!r.gift||m.gifts)){
+   actions.append(r.shown?button('映像から消す','hide',r.id,'hide'):button('映す','show',r.id,'show'))
+  }
+  actions.append(done?button('戻す','restore',r.id):button('済 ✓','done',r.id));
+  card.dataset.key=key;card.append(actions);wanted.push(card)
+ }
+ for(const node of existing.values())node.remove();
+ wanted.forEach((card,index)=>{if(rows.children[index]!==card)rows.insertBefore(card,rows.children[index]||null)});
+ $('#pager').hidden=m.pages<=1;$('#newer').disabled=!page;$('#older').disabled=page>=m.pages-1;
+ $('#summary').textContent=(page+1)+' / '+m.pages
+}
+async function refresh(force=false){
+ if(!token||busy)return;
+ clearTimeout(wait);const id=++seq;if(force)rev='';
+ try{
+  const raw=await request('list',{'X-Kind':String(kind),'X-Done':done?'1':'0','X-Page':String(page),'X-Revision':rev});
+  if(id!==seq)return;
+  connection(true);if(raw!=='same')draw(JSON.parse(raw))
+ }catch(e){
+  if(id!==seq)return;lost();
+  if(e.message==='403'||e.message==='404'){
+   token='';desk.hidden=true;$('#pair').hidden=false;link.textContent='接続終了';
+   $('#warn').textContent='配信スマホで新しいリモコンQRを確認してください。';
+   try{sessionStorage.removeItem(storageKey)}catch(err){}
+  }
+ }finally{if(id===seq&&token)wait=setTimeout(refresh,online?1000:2500)}
+}
+async function act(op,item=''){
+ if(!online||busy)return;
+ busy=true;++seq;clearTimeout(wait);
+ try{await request(op,{'X-Item':item})}
+ catch(e){notice(e.message==='409'?'内容が変わりました。最新の一覧を確認してください。':'操作を確認できません。接続を確認してください。')}
+ finally{busy=false;refresh(true)}
+}
+$('#pause').onclick=()=>act(shownModel.paused?'resume':'pause');
+function filter(){
+ if(busy)return;
+ for(const b of document.querySelectorAll('[data-kind]'))b.setAttribute('aria-pressed',Number(b.dataset.kind)===kind);
+ $('#done').setAttribute('aria-pressed',done);$('#done').textContent=done?'未対応へ':'対応済み';
+ rows.replaceChildren();window.scrollTo(0,0);refresh(true)
+}
+for(const b of document.querySelectorAll('[data-kind]'))b.onclick=()=>{if(!busy){kind=Number(b.dataset.kind);page=0;filter()}};
+$('#done').onclick=()=>{if(!busy){done=!done;page=0;filter()}};
+$('#newer').onclick=()=>{if(!busy&&page){page--;filter()}};
+$('#older').onclick=()=>{if(!busy){page++;filter()}};
+function stopVideo(tell=true){
+ if(!watching)return;watching=false;started=false;videoSeq++;clearTimeout(keep);
+ if(hls){hls.destroy();hls=null}player.pause();player.removeAttribute('src');player.load();
+ $('#monitor').hidden=true;watch.textContent='▶ 映像を見る';
+ if(tell&&token)request('unwatch').catch(()=>{})
+}
+function failVideo(){
+ if(!watching)return;stopVideo();notice('映像確認を停止しました。コメント操作は続けられます。')
+}
+function play(id){
+ const src='media/'+token+'/live.m3u8';
+ started=true;player.muted=true;$('#vstate').textContent='読み込み中…';
+ if(player.canPlayType('application/vnd.apple.mpegurl')&&/iPhone|iPad|Macintosh/.test(navigator.userAgent))player.src=src;
+ else if(window.Hls&&Hls.isSupported()){
+  hls=new Hls({enableWorker:false,liveSyncDurationCount:2,maxBufferLength:12});
+  hls.on(Hls.Events.ERROR,(_,e)=>{if(e.fatal&&id===videoSeq)failVideo()});hls.loadSource(src);hls.attachMedia(player)
+ }else if(player.canPlayType('application/vnd.apple.mpegurl'))player.src=src;
+ else return failVideo();
+ player.play().catch(()=>{if(id===videoSeq)$('#vstate').textContent='動画の ▶ を押してください。'})
+}
+player.onplaying=()=>$('#vstate').textContent='プレビュー再生中';
+player.onerror=()=>{if(started)failVideo()};
+async function tick(id,first){
+ try{
+  const n=Number(await request(first?'watch':'keep'));if(id!==videoSeq)return;
+  if(n<0||(!started&&Date.now()-requested>35000))return failVideo();
+  if(!started){
+   if(n>=2)play(id);else $('#vstate').textContent='映像を準備中… '+n+' / 2'
+  }
+  keep=setTimeout(()=>tick(id,false),started?4000:1000)
+ }catch(e){if(id===videoSeq)failVideo()}
+}
+watch.onclick=()=>{
+ if(watching)return stopVideo();if(!online)return;
+ requested=Date.now();watching=true;watch.textContent='映像を閉じる';$('#monitor').hidden=false;$('#vstate').textContent='映像を準備中…';tick(++videoSeq,true)
+};
+window.addEventListener('pagehide',()=>stopVideo());document.addEventListener('visibilitychange',()=>{if(!document.hidden&&token)refresh(true)});
+if(token)begin()
+</script></html>

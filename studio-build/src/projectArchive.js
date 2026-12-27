@@ -1,7 +1,9 @@
 import JSZip from 'jszip';
-import { extractPeaks, peakSamplesForDuration, audioBufferToWavBlob, renderTextThumbnailCanvas, createLightweightThumbUrl, createLazyAudioClipAsset, ensureAudioBlob, createVideoClipAsset, createLazyVideoClipAsset, createLazyMainAudioData, createSegmentedMainAudioData, buildAutoSegmentsFromFile, repairDegenerateMainSegments, ensureSegmentBytes, ensureSegmentBuffer, normalizeMainProvenance } from './audio.js?ver=8.1.1';
-import { createMainSegment, getMainSegments, sniffAudioContainerHead } from './mainSegments.js?ver=8.1.1';
-import { normalizeStills, collectStillAssetIds, pruneStillsToAssets, mergeStillsForPatch } from './stillsModel.js?ver=8.1.1';
+import { extractPeaks, peakSamplesForDuration, audioBufferToWavBlob, createTextDeckItem, isTextCardItem, withTextCardCanvas, TEXT_CARD_WIDTH, TEXT_CARD_HEIGHT, createLightweightThumbUrl, createLazyAudioClipAsset, ensureAudioBlob, createVideoClipAsset, createLazyVideoClipAsset, createLazyMainAudioData, createSegmentedMainAudioData, buildAutoSegmentsFromFile, repairDegenerateMainSegments, ensureSegmentBytes, ensureSegmentBuffer, normalizeMainProvenance, normalizeComputedTextStyle } from './audio.js?ver=8.2.0';
+import { registerCanvasSource, reusableSourceBlob, encodeCanvasPng } from './canvasGuard.js?ver=8.2.0';
+import { normalizeEffectSets, normalizeEffectSetName, resolveEffectSet, effectTypeGuideText } from './effectSets.js?ver=8.2.0';
+import { createMainSegment, getMainSegments, sniffAudioContainerHead } from './mainSegments.js?ver=8.2.0';
+import { normalizeStills, collectStillAssetIds, pruneStillsToAssets, mergeStillsForPatch } from './stillsModel.js?ver=8.2.0';
 import {
   normalizeReferences,
   normalizeReferenceMeta,
@@ -17,19 +19,22 @@ import {
   REFERENCE_MAX_TEXT_BYTES,
   REFERENCE_MAX_IMAGE_BYTES,
   REFERENCE_MAX_TOTAL_BYTES,
-} from './referencesModel.js?ver=8.1.1';
-import { sliceClipsForRange, planAudioRangeSlice, sliceMp3SegmentBytes } from './projectRelay.js?ver=8.1.1';
-import { buildProjectCatalog, reconcileCatalogIncluded, splitPartFileName, splitAssetPackFileName, diffPackFileName } from './projectSplit.js?ver=8.1.1';
-import { createZipEntryStore, readZipEntryHead } from './zipEntries.js?ver=8.1.1';
-import { APP_VERSION, AI_FULL_SPEC_TEXT, AI_ASSET_ADD_GUIDE_MD, AI_ASSET_ADD_GUIDE_SHORT_MD } from './releaseNotes.js?ver=8.1.1';
-import { normalizePitchEdits } from './vocalSections.js?ver=8.1.1';
-import { normalizeAudioCacheDescriptor, AUDIO_CACHE_FILE_PATH } from './audioCache.js?ver=8.1.1';
+} from './referencesModel.js?ver=8.2.0';
+import { sliceClipsForRange, planAudioRangeSlice, sliceMp3SegmentBytes } from './projectRelay.js?ver=8.2.0';
+import { buildProjectCatalog, reconcileCatalogIncluded, splitPartFileName, splitAssetPackFileName, diffPackFileName, sanitizeFileNameBase, projectSaveFileName, seedFileNameBaseFromFileName } from './projectSplit.js?ver=8.2.0';
+import { createZipEntryStore, readZipEntryHead } from './zipEntries.js?ver=8.2.0';
+import { APP_VERSION, AI_FULL_SPEC_TEXT, AI_ASSET_ADD_GUIDE_MD, AI_ASSET_ADD_GUIDE_SHORT_MD } from './releaseNotes.js?ver=8.2.0';
+import { normalizeSwapMorph } from './assetMorph.js?ver=8.2.0';
+import { DYE_MAX_COLORS, normalizeDye } from './partDye.js?ver=8.2.0';
+import { normalizePitchEdits } from './vocalSections.js?ver=8.2.0';
+import { buildAiStateMark, isAiStateMark, formatAiStateMarkTextBlock } from './aiStateMark.js?ver=8.2.0';
+import { normalizeAudioCacheDescriptor, AUDIO_CACHE_FILE_PATH } from './audioCache.js?ver=8.2.0';
 import {
   createMidiMainAudioData,
   createMidiStageAsset,
   parseMidiSong,
   normalizeMidiSettings,
-} from './midiMain.js?ver=8.1.1';
+} from './midiMain.js?ver=8.2.0';
 import {
   STAGE_WIDTH,
   STAGE_HEIGHT,
@@ -48,6 +53,12 @@ import {
   normalizeShapeStyle,
   normalizeFrameStyle,
   frameStyleHasEffect,
+  normalizeBackdropBlur,
+  backdropBlurHasEffect,
+  normalizePosterizeFps,
+  normalizeBeatMod,
+  WIPE_TRANSITION_IDS,
+  pickPixelFilters,
   isFrameColorValue,
   normalizeAssetSwaps,
   normalizeAutoBlink,
@@ -58,7 +69,7 @@ import {
   normalizeFilters,
   normalizeColorKeys,
   normalizeMask,
-} from './renderer.js?ver=8.1.1';
+} from './renderer.js?ver=8.2.0';
 
 const VALID_TRANSITIONS = new Set(TRANSITIONS.map((t) => t.id));
 const VALID_TEXT_ANIMS = new Set(TEXT_ANIMATIONS.map((t) => t.id));
@@ -398,6 +409,32 @@ function normalizeAudioKey(str) {
     .replace(/[\s_\-]+/g, '');
 }
 
+// v8.1.12: 素材1点を保存用の PNG にする。文字素材はその場で描き、画像素材は
+// canvasGuard.js が中身を確かめる（空なら元の画像から入れ直す）。直せなかった素材は
+// lostImages に名前を足す。ZIP へ書く所と大きさを測る所は、必ず同じこの関数を通すこと。
+async function deckItemToPngBlob(item, lostImages = null) {
+  if (!item.canvas && isTextCardItem(item)) return withTextCardCanvas(item, canvasToPngBlob);
+  const { blob, state } = await encodeCanvasPng(item);
+  if (state === 'lost' && lostImages) {
+    lostImages.push(item.name || item.id);
+    emitCanvasGuardEvent({ type: 'lost-on-save', name: item.name || item.id });
+  } else if (state === 'restored') {
+    emitCanvasGuardEvent({ type: 'restored-on-save', name: item.name || item.id });
+  }
+  return blob;
+}
+
+// v8.1.12: 絵の中身の異常を app.js（セッション記録・警告）へ伝える
+let canvasGuardEventSink = null;
+export function setCanvasGuardEventSink(fn) {
+  canvasGuardEventSink = typeof fn === 'function' ? fn : null;
+}
+function emitCanvasGuardEvent(event) {
+  try {
+    canvasGuardEventSink?.(event);
+  } catch (_) {}
+}
+
 function canvasToPngBlob(canvas) {
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
@@ -408,6 +445,8 @@ function canvasToPngBlob(canvas) {
 }
 
 async function blobToDeckAsset(blob, { id, name, isText = false, textStyle = null }, maxDim = 1280) {
+  // v8.1.12: 文字素材は textStyle から描けるので、同梱の PNG は開かずキャンバスも持たない
+  if (isTextCardItem({ isText, textStyle })) return createTextDeckItem({ id, name, textStyle });
   const bitmap = await createImageBitmap(blob);
   const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
   const w = Math.max(1, Math.round(bitmap.width * scale));
@@ -418,6 +457,11 @@ async function blobToDeckAsset(blob, { id, name, isText = false, textStyle = nul
   canvas.height = h;
   const ctx = canvas.getContext('2d');
   ctx.drawImage(bitmap, 0, 0, w, h);
+  // v8.1.12: ImageBitmap は close() の後に寸法が 0 になる。v7.0.28 からは close() の後に
+  // 読んでいたため __vsSourceDims が常に 0×0 になり、読み込みのたびに全画像を PNG へ
+  // 変換して大きさを測っていた。必ず close() の前に控えること。
+  const sourceDims = { width: bitmap.width, height: bitmap.height };
+  await registerCanvasSource(canvas, blob, sourceDims.width, sourceDims.height);
   bitmap.close();
 
   return {
@@ -432,7 +476,7 @@ async function blobToDeckAsset(blob, { id, name, isText = false, textStyle = nul
     // whether the canvas is an unmodified decode of the source
     // bytes (no downscale) — the condition for adopting the source
     // entry's recorded byte size as the asset's determined size.
-    __vsSourceDims: { width: bitmap.width, height: bitmap.height },
+    __vsSourceDims: sourceDims,
   };
 }
 
@@ -448,8 +492,18 @@ async function blobToDeckAsset(blob, { id, name, isText = false, textStyle = nul
  * determined by the one-time ruler measurement instead.
  */
 export function attachEntryBytesHint(item, entryBytes) {
+  // v8.1.12: 文字素材はキャンバスを持たないが、保存で書く PNG の大きさの目安として
+  // 元エントリの大きさを使える（使わないと読み込み時に全件描き起こして測ることになる）
+  if (isTextCardItem(item)) {
+    const bytes = Math.max(0, Math.round(Number(entryBytes) || 0));
+    if (bytes > 0) item.__vsEntryBytes = { canvas: null, width: TEXT_CARD_WIDTH, height: TEXT_CARD_HEIGHT, bytes };
+    return;
+  }
   if (!item?.canvas || !item.__vsSourceDims) return;
   if (item.__vsSourceDims.width !== item.canvas.width || item.__vsSourceDims.height !== item.canvas.height) return;
+  // v8.1.12: 保存で元のバイト列をそのまま書くのは PNG だけ。JPEG / WebP は PNG へ変換して
+  // 書くので、元ファイルの大きさを見積もりに使わない
+  if (!reusableSourceBlob(item.canvas)) return;
   const bytes = Math.max(0, Math.round(Number(entryBytes) || 0));
   if (bytes <= 0) return;
   item.__vsEntryBytes = { canvas: item.canvas, width: item.canvas.width, height: item.canvas.height, bytes };
@@ -467,11 +521,27 @@ function buildLlmGuideMarkdown() {
   - **Opus 入りの \`.m4a\` / \`.ogg\` / \`.webm\` は使用しないでください**（iPhone Safari の Web Audio API でデコードエラーになります）。
   - **無圧縮 \`WAV\`（PCM）は容量が約8〜10倍に膨らむため、原則使わないでください**（元音源が Opus の場合でも WAV ではなく MP3 または AAC-LC の M4A へ変換してください）。
 
+## 素材の種別（\`assets[]\`）— 画像／動画／音声／MIDI
+素材は4種別あります。**このスタジオは静止画専用ではありません。動画クリップも使えます。**
+- **画像**: \`mediaType: "image"\`（省略時も画像）。PNG / JPEG / WebP、透過PNG対応。クリップは \`transform\` / \`keyframes\` / \`filters\` 等で動かせます。
+- **動画**: \`mediaType: "video"\`、\`isVideo: true\`、\`duration\`（素材の尺・秒）。**1クリップ最大10秒**です。再生は内部で抽出したフレーム列（**最大120フレーム**）から行われるため、**10秒を超える映像は、素材を分けるかクリップを複数に分割して並べてください**（例: 16秒の映像 = 10秒 + 6秒の2クリップ）。クリップ側の項目: \`videoLoopMode\`: \`"fit"\`（クリップ尺に伸縮＝スロー/倍速の見え方）| \`"loop"\`（繰り返し）| \`"hold"\`（実時間で進み末尾で静止）、\`videoTrimStart\` / \`videoTrimEnd\`（使う区間・秒。\`videoTrimDuration\` でも指定可）、\`videoSpeed\`（速度倍率。指定すると読み込み時に \`videoLoopMode: "fit"\` が自動適用され、\`endTime\` / \`videoTrimEnd\` が自動逆算されます。例: \`0.5\` でスロー、\`2.0\` で倍速）。
+- **音声（SE）**: \`mediaType: "audio"\`。**最大3秒**。クリップ側で \`volume\`（\`0.0\`〜\`2.0\`）を指定し、再生・書き出し時にBGMへミックスされます（デッキ音声は読み込み時に先頭3.0秒でトリムされます）。
+- **MIDI**: \`mediaType: "midi"\`。演奏画面（1920×1080）を描く MIDI ステージ素材です。詳細は「v8.0.0 MIDIメインとMIDIステージ」の項を見てください（メイン音源としての MIDI も使えます）。
+
 ## v6.0.0 親子リグ階層・差分画像切替・自動瞬き＆口パク
 - 仮想親リグ（\`isRig: true, rigName\`）を置き、子クリップへ \`parentId\` を指定することで、グループ全体の移動/回転/拡大とパーツ個別の相対移動を分離制御できます。
 - **座標の基準（v6.18.38 で明記）**: パーツの \`x\` / \`y\` は画像中心ではなく**ピボット（回転軸）の位置**です。ピボットは画像中心から \`(anchorX / 100 × 描画幅, anchorY / 100 × 描画高さ)\`（\`fitMode: "native"\` なら原寸ピクセル）。子パーツの原点は**親の \`x\` / \`y\`（親のピボット）**で、親の回転・拡大・反転・傾きが子に掛かります（親の \`anchorX/Y\` は子の原点に影響しません）。不透明度は親子で掛け算。\`rotation\` は正が時計回り。
 - **自動瞬き・口パクのOFF（v6.18.37）**: \`enabled: false\` でも割り当てIDは保存されます。パッチで \`{ "autoLipSync": { "enabled": false } }\` だけ送れば止まり、割り当ては残ります。
 - 1本のクリップ内で \`assetSwaps: [{ time, assetId }]\` による差分画像切替、\`autoBlink\` による自動瞬き、\`autoLipSync\` による音圧連動口パクが可能です。
+- **v8.1.14 切り替えを変形でつなぐ（\`swapMorph\`）**: \`assetSwaps\` のあるクリップに \`"swapMorph": { "enabled": true, "duration": 0.25, "easing": "smooth" }\` を付けると、絵の切り替えがカットではなく、2枚の間を変形した途中の絵でつながります（2枚の対応は自動で求めるので、対応点の指定は不要）。\`duration\` は秒（0.03〜3）、\`easing\` は \`"smooth"\` | \`"linear"\`。動きは切替の \`time\` から始まり、\`duration\` 秒後に次の絵そのものになります。間隔が \`duration\` より短い連続した切替（正面→15°→30°）は1つの動きにまとまり、最初の \`time\` から \`duration\` 秒で最後の絵に着きます。
+  - 切替ごとの任意項目: \`"morph": 0\`（この切替だけカット。カメラが切り替わる瞬間などに使う）、\`"morph": 0.4\`（この切替だけ別の秒数）、\`"morphTo": 0.5\`（前の絵との途中 50% で止める。0.01〜1。省略時 1）。
+  - **顔の向きは頭のパーツだけに付ける**: 目・まぶた・口・頬など、\`parentId\` でその頭につながる子パーツの \`assetSwaps\` は、頭の進み具合と形の変化に自動で合わせて動きます。子には \`swapMorph\` を付けず、頭と同じ \`time\` にその向きの絵への切替を置いてください（従来の打ち方のまま）。合わせたくない子には \`"swapMorph": { "follow": false }\`。
+  - 対象は画像だけです（動画・文字・図形・MIDI はカットのまま）。自動瞬き・自動口パクが絵を決めている間は、そのクリップ自身の変形は働きません。
+- **この色に染める (\`dye\`, v8.2.0)**: 画像クリップに \`"dye": { "enabled": true, "colors": [{ "from": "#3a63b4", "to": "#c8324a" }] }\` を付けると、元の絵の \`from\` に近い色（その影・つやを含む）だけが \`to\` の色になります。明るさの差（陰影・つや・線）は残ります。白・灰・黒の布も、明るい色・暗い色・無彩色へ染められます。同じ素材を使うクリップごとに別の色を指定できます。
+  - \`from\`: 元の絵の布の**明るい地の色**（影の色ではなく）を実際の画素から取って書きます。\`to\`: 染める色。\`"keep"\` と書くと、その色は染めずに残します（近い色を取り合うときの目印）。\`range\`: 0〜100（既定 50。似た色をどこまで含めるか。100 で絵の全体）。\`strength\`: 0〜100（既定 100）。\`colors\` は最大6件。
+  - 1つの布で色みが大きく変わる所（裾のぼかし等）が染め残ったら、その色を \`from\` にした行を同じ \`to\` で足します（明るさの基準は最初の行に揃います）。生成りの布と肌のように元の色がほとんど同じ物は見分けられないので、別パーツに分けてください。
+  - \`assetSwaps\` の絵すべてに同じ設定が掛かります。\`colorKeys\`（指定色の透明化）は元の絵の色で判定してから染めます。\`filters\`・\`mask\`・\`swapMorph\` はその後に掛かります。キーフレームでの変化はありません。動画・文字・図形・MIDI には効きません。
+  - パッチ: \`enabled\` は単独で変えられます。\`colors\` は**配列の全置換**。\`"dye": null\` で除去。
 - **v6.15.0 / v6.16.1 擬似ライト影**: 親リグに \`rigLight: { enabled, angle, distance, opacity, blur, color, blendMode }\`（\`angle\`: 光が来る方向 0=上・90=右・180=下・270=左、\`blendMode\`: \`"normal"\` | \`"multiply"\` 乗算アニメ塗り風）、子パーツに \`castShadow: true\`（影を落とす）・\`receiveShadow: false\`（影を受けない・省略時true）・\`shadowGroup: "hair"\`（同じグループ名のパーツ同士では影をスキップ）を指定できます。
 - **v6.17.0 リグ単位の表示優先度**: 親リグに \`rigZOrder: true\` を付けると、そのリグと同じレーンの子孫パーツは「親リグの \`zIndex\`（Zキーフレーム・\`zMode\` で時間変化可）」の位置にひとまとまりで描かれ、リグ内では各パーツ自身の \`zIndex\` 順（相対順）で並びます。複数キャラの前後入れ替えは、各親リグの \`keyframes[].zIndex\` を \`zMode: "step"\` で打つだけで行えます（パーツのZは書き換え不要）。別レーンの子（頭に追従するテロップ等）と、\`rigZOrder\` の無いリグは従来どおり自分の \`zIndex\` で全体と並びます。
 - **v6.18.2 音源名の変更**: \`audio.name\` はスタジオで後から変更でき、変更前の名前は \`audio.previousNames\`（配列）に残ります。差分パッチの \`audio.name\` は現在の名前・元のファイル名・\`previousNames\` のどれかと一致すれば適用できます。
@@ -495,10 +565,11 @@ function buildLlmGuideMarkdown() {
 - **v7.0.18 書き出し音声の窓分割**: 高速方式（WebCodecs）の書き出しで、全尺ミックスのPCM見込みが256MiBを超える場合は、音声を出力タイムラインの90秒ごとの窓に分けてミックス・エンコードします（ピークメモリ対策。短いプロジェクトは従来どおり一括）。プロジェクトの形式や project.json の書き方に変更はありません。互換リアルタイム方式は従来どおり全尺を一括で描画します。
 - **v7.0.19 静止画テキストの自動折り返し・自動縮小と、パッチの stills マージ**: text レイヤーに任意フラグ \`wrap\`（レイヤー幅で自動折り返し）と \`autoFit\`（幅・高さに収まるまでフォントを自動縮小、下限8px）を追加しました。どちらも未指定（既存データ）では従来描画と一致します。差分パッチJSONでは、トップレベルに \`stillsMode: "merge"\` を付けると \`stills\` が全置換ではなく追加専用になります（既存の静止画を保持し、IDが重ならないものだけを末尾へ追加。同IDは既存優先でスキップされ、警告が出ます）。手作りの静止画があるプロジェクトへ静止画入りのパッチを再適用するときは merge を使ってください。未指定・\`"replace"\` は従来どおり全置換です。
 - **v7.0.14 アセット管理の診断・操作記録**: アセット管理の操作（開く・選択・使用箇所再生・差し替え等）と使用箇所プレビューの診断（素材キャンバスの中身・クリップの解決先・ステージへの描画結果）がセッション記録（センチネル）に残ります。プレビュー再生の再描画は約30fpsへ間引かれ、単体確認画像の変換は素材ごとに1回だけになりました。プロジェクトの形式や project.json の書き方に変更はありません。
-- **v7.0.22 AI共有用の分割保存・全体カタログ・要求JSON**: 大きなプロジェクトは保存メニュー「AI共有用に分割して保存…」で目標サイズ（初期値40MB）以下に分割できます。時間区切りの各パートは単体のプロジェクトZIP（ファイル名 \`{ベース名}_part{n}of{N}_{開始秒}-{終了秒}s.zip\`、project.json に \`splitInfo\` でパート番号・元の名前・範囲を記録）で、全パートを順に「続きを連結する…」で戻すと元に戻ります。素材区切りは種別ごと／サイズ詰めの素材パックZIP（\`{ベース名}_assets-{種別}_part{n}of{N}.zip\`、素材パック取り込みで読めます）。すべての分割物の ZIP ルートには \`catalog.json\`（全体カタログ: \`{ "format": "vermilion-studio-catalog", "version": "1.0.0", "projectName", "generatedBy": "VERMILION STUDIO vX.Y.Z", "split": { "mode": "time"|"assets"|"diff", "part": n, "of": N, "range"?: {"start","end"}, "kind"?: "video"|"audio"|"image"|"mixed" }, "audio": { "name", "duration", "segments", "size" } | null, "assets": [{ "id", "name", "kind": "video"|"image"|"audio", "size": バイト数（不明は0）, "included": bool, "missing"?: true }], "clips": { "total", "timeRange": {"start","end"}|null, "groups": [{ "id", "name", "clipCount" }] }, "stills": { "count" } }\`（\`included\` はこのZIPに実体が入っているか。収録予定でも実体が無ければ \`included:false\`＋\`missing:true\`））が入り、各素材の収録／未収録が分かります。受け取った AI はまず catalog.json を読んでください。追加で欲しい素材や使用箇所の確認動画が要る場合は、要求JSON \`{ "format": "vermilion-studio-asset-request", "version": "1.0.0", "baseName"?: "…", "pack"?: { "assetIds": ["素材ID"], "ranges"?: [{ "start": 秒, "end": 秒 }] }, "usageVideos"?: { "assetIds": ["素材ID"] } }\` をユーザーへ渡し、スタジオのAIループ画面に読み込ませてください（コードフェンス・前置き文付きのままでも検出されます）（実行計画が表示され、ユーザーが実行を押したときだけ、差分パック \`{ベース名}_diff.zip\` と使用箇所動画 \`{素材名}_使用箇所.mp4\` が生成されます）。
+- **v7.0.22 AI共有用の分割保存・全体カタログ・要求JSON**: 大きなプロジェクトは保存メニュー「AI共有用に分割して保存…」で目標サイズ（初期値40MB）以下に分割できます。時間区切りの各パートは単体のプロジェクトZIP（ファイル名 \`{ベース名}_part{n}of{N}_{開始秒}-{終了秒}s.zip\`、project.json に \`splitInfo\` でパート番号・元の名前・範囲を記録）で、全パートを順に「続きを連結する…」で戻すと元に戻ります。v8.1.5 からは読込メニュー「分割ZIPをまとめて開く」で全パートをまとめて選ぶだけで、本体が照合（同一セット判定は catalog の全体情報で行い、ファイル名には依存しません）・整列・連結まで行って1プロジェクトとして開けます。パートが欠けている・別プロジェクトのパートが混ざっている場合は、黙って開かず内容を表示して利用者に選ばせます（欠けた時間帯は連結時に詰めて繋がり、その旨が表示されます）。素材区切りは種別ごと／サイズ詰めの素材パックZIP（\`{ベース名}_assets-{種別}_part{n}of{N}.zip\`、素材パック取り込みで読めます）。すべての分割物の ZIP ルートには \`catalog.json\`（全体カタログ: \`{ "format": "vermilion-studio-catalog", "version": "1.0.0", "projectName", "generatedBy": "VERMILION STUDIO vX.Y.Z", "split": { "mode": "time"|"assets"|"diff", "part": n, "of": N, "range"?: {"start","end"}, "kind"?: "video"|"audio"|"image"|"mixed" }, "audio": { "name", "duration", "segments", "size" } | null, "assets": [{ "id", "name", "kind": "video"|"image"|"audio", "size": バイト数（不明は0）, "included": bool, "missing"?: true }], "clips": { "total", "timeRange": {"start","end"}|null, "groups": [{ "id", "name", "clipCount" }] }, "stills": { "count" } }\`（\`included\` はこのZIPに実体が入っているか。収録予定でも実体が無ければ \`included:false\`＋\`missing:true\`））が入り、各素材の収録／未収録が分かります。受け取った AI はまず catalog.json を読んでください。追加で欲しい素材や使用箇所の確認動画が要る場合は、要求JSON \`{ "format": "vermilion-studio-asset-request", "version": "1.0.0", "baseName"?: "…", "pack"?: { "assetIds": ["素材ID"], "ranges"?: [{ "start": 秒, "end": 秒 }] }, "usageVideos"?: { "assetIds": ["素材ID"] } }\` をユーザーへ渡し、スタジオのAIループ画面に読み込ませてください（コードフェンス・前置き文付きのままでも検出されます）（実行計画が表示され、ユーザーが実行を押したときだけ、差分パック \`{ベース名}_diff.zip\` と使用箇所動画 \`{素材名}_使用箇所.mp4\` が生成されます）。
 
 - **v7.0.29 書き出し音声のAACキャッシュ（派生データ）**: 全尺の通常書き出しで実際にエンコードしたAACフレーム列を、プロジェクトの派生データとして保持できます。project.json のトップレベルに \`audioCache\` 記述子（失効キー・フレーム数・総サンプル数・生成日時など）を持ち、実体はZIP内の \`cache/export-audio.aac\`（ADTSストリーム）です。次回の書き出しで失効キー（メイン音源・音素材はバイト内容のCRC-32、クリップは全量直列化で同一性を取る。確率的な要約は使わない）が完全に一致するときだけ、音声のデコード→ミックス→エンコードを丸ごと省略して多重化だけを行います。**キャッシュは再生成可能な派生データであり、プロジェクトの内容ではありません**： \`audioCache\` と \`cache/\` は編集対象ではなく、差分パックにも含めないでください（パッチ適用後はキー照合で自動的に失効します）。削除しても書き出しが通常経路に戻るだけで、プロジェクトは無傷です。分割パート・区間切り出しのZIPには付きません。
 - **v8.0.0 MIDIメインとMIDIステージ（形式バージョン 3.0.0）**: メイン音源に MIDI を使えます。\`audio.kind: "midi"\` のとき \`audio.file\` は .mid を指し、\`audio.midi\` にパート設定 \`{ "groups": [{ "volume": 0〜1.5, "muted": bool } × 8], "ahead": 秒 }\` が入ります。音は読み込み側が PCM に焼く（ベイク）派生データで、プロジェクトには保存されません。新素材種別 \`assets[].mediaType: "midi"\`（実体は .mid）は演奏画面（1920×1080）を描く「MIDIステージ」素材で、\`isMainMidi: true\` のものはメイン音源のミラー（実体は \`audio.file\` 共有、設定は \`audio.midi\` が正）、独立素材は \`midiSettings\` と任意の \`midiBg: "night" | "none"\` を持ちます。そのクリップには \`isMidiStage: true\` と任意の \`midiStageOffset\`（曲時刻のずらし秒）を付け、描画曲時刻は「絶対時刻 − startTime + midiStageOffset」です。パート番号は 0=トランペット、1=鍵盤、2=ベース、3=弦・合唱、4=笛・シンセ、5=ギター、6=鐘・ティンパニ、7=ドラム。MIDI素材のバイト列は貼り付けJSONでは追加できないため、新規追加はパッチZIPでのみ可能です。旧版（〜v7.0.40）は MIDIメインのプロジェクトを開けません（読み込み失敗）。音源ファイルメインのプロジェクトは従来どおりです。
+- **v8.1.8 保存ファイル名のベース（fileNameBase）**: project.json のトップレベルに任意項目 \`fileNameBase: "neko-jelly"\` を書くと、保存ファイル名がすべてこのベースで始まります（通常保存 \`{ベース}_{YYYYMMDD_HHMM}.zip\`、project.json 単体 \`{ベース}_{YYYYMMDD_HHMM}.json\`、グループ分割保存も同じ形、AI共有用の時間分割パートは \`{ベース}_part{n}of{N}_{開始秒}-{終了秒}s.zip\`）。未設定・空なら従来どおり \`vermilion_project_{日時}.zip\` / \`vermilion_modular_{日時}.zip\` で、項目自体も保存されません。使えない文字（パス区切り・\`<>:"/\\|?*\`・制御文字）は除去／空白は \`_\` に変換され、64文字で切られます（日本語はそのまま使えます）。差分パッチJSONのトップレベル \`fileNameBase\` で文字列上書き・\`null\`（または空文字）で除去できます。**プロジェクトを新規に作るAIは、内容が分かるベース名を最初から入れてください**（例: 曲名や作品名）。v8.1.7 以前の版で開くと無視され、保存し直すと消えます。
 
 ## 多言語(I18n)対応 (v5.2.2)
 - 翻訳へのフィードバック先Discord: \`https://discord.gg/2wjQ6resQf\`
@@ -528,13 +599,19 @@ function buildLlmGuideMarkdown() {
    - クリップに \`textStyle\` オブジェクトを持たせると、画像を差し替えなくても任意の歌詞・テロップをリアルタイム描画・アニメーションできます。
    - \`textStyle\`: \`{ "text": "サビ突入！", "color": "#ffffff", "accentColor": "#f43f5e", "style": "neon", "font": "sans", "fontSize": 88, "vertical": false }\`
    - \`textAnim\`: \`"none"\` | \`"typewriter"\` | \`"popChars"\` | \`"wave"\` | \`"bounce"\` | \`"blink"\` | \`"karaoke"\` | \`"trackingIn"\`
+   - \`textAnim: "popChars"\` は1文字ずつ弾んで登場する文字単位アニメーションです（速さは \`animSpeed\`）。
+   - **テキストのハードシャドウ (v8.1.6)**: \`textStyle\` に \`shadowOffsetX\` / \`shadowOffsetY\`（\`-256\`〜\`256\`px）と \`shadowColor\`（\`#rrggbb\` / \`rgba()\`、省略時 \`rgba(0,0,0,0.55)\`）を指定すると、ぼかしなしのオフセット影が文字の背後に付きます（影はクリップの変形に追従します）。両オフセットが \`0\` のときは保存時に項目ごと落ちます。画像・動画クリップの影は \`frameStyle\` の \`shadowOffsetX/Y\` + \`shadowBlur: 0\` で同じ表現ができます。
+   - **エフェクトセット (v8.1.7)**: テキスト・画像・動画クリップ共通の見た目指定です。クリップ直下に \`effectSet: "名前"\` と書くだけで、名前付きの順序付きエフェクト列が適用されます（\`textStyle\` の中ではありません。フォント・色・サイズは従来どおり \`textStyle\`）。組み込みは「パチンコフォント化」「太フチ字幕」「網点レトロ」「ステッカー化」「ゼリー化」。プロジェクト独自のセットは \`project.json\` トップレベル \`effectSets: { "名前": [ { "type": "...", ... }, ... ] }\` で定義でき、同名ならプロジェクト定義が組み込みに勝ちます。未知の名前は警告が出てセットなしで描画され、未知の \`type\` とクリップ種別に合わない \`type\` は警告が出てその1つだけ飛ばされます。パッチではクリップの \`effectSet\` を文字列で上書き・\`null\` で除去でき、トップレベル \`effectSets\` は名前単位で上書き・\`null\` で削除できます。利用者は上部メニューの「エフェクト制作」画面でも同じ形式のセットを手で作って登録できます（v8.1.9）。
+   - **順序の意味**: 画像・動画では列の順に現在の絵へ適用します（例: \`[grayscale, outline]\` は灰色化した絵へ縁取りし、\`[outline, grayscale]\` は縁取りの色まで灰色化します。\`wave\` を縁取りより前に置けば波打った輪郭へ縁取りが付き、後に置けば縁取りごと波打ちます）。テキストでは \`letterSpacing\` / \`weightBoost\` が組版と字形を決め、\`halftone\` は塗りの中だけに入り、影→二重縁取り→縁取り→塗りの順で合成されます（同じ型が複数あれば後のものが勝ちます）。セットが無いクリップは従来の固定フィルター経路のままで、絵も保存も変わりません。セットに書かれた型は従来項目（\`filters\` / \`frameStyle\` の影 / \`textStyle\` の字間・縁取り・影）より優先され、二重には適用されません。
+   - **エフェクト型レジストリ**: ${effectTypeGuideText()}。変形はクリップローカル時刻の決定的関数で、プレビューと書き出しで一致します。
+   - **組み込みレシピ（コピーして改変可）**: 「パチンコフォント化」= \`[letterSpacing -4, weightBoost 60, halftone scale 7, outline width 32 #000000, outline2 width 8 #ffffff, shadow dx 10 dy 12 #000000]\`（ポスター文字はこれに \`style: "flat"\`・大きめ \`fontSize\`・クリップ \`rotation\` ±2度）。「ステッカー化」= \`[outline width 16 #ffffff, outline2 width 5 #111827, shadow dx 10 dy 12 rgba(0,0,0,0.45)]\`（切り抜き画像向け）。「ゼリー化」= \`[jellyWobble amplitude 14 frequency 1.6, wave amplitude 5 wavelength 90 speed 1.2, outline width 10 #ffffff, outline2 width 4 #111827, shadow dx 8 dy 10 rgba(0,0,0,0.45)]\`（ゼリー状に揺れる切り抜き向け）。自作例: トップレベルに \`"effectSets": { "蛍光ポスター": [ { "type": "weightBoost", "amount": 80 }, { "type": "outline", "width": 24, "color": "#000000" }, { "type": "shadow", "dx": 12, "dy": 12, "color": "#000000" } ] }\` と定義し、クリップに \`"effectSet": "蛍光ポスター"\` と書きます。v8.1.6 以前の版で開くと \`effectSet\` / \`effectSets\` は無視され、保存し直すと消えます。
 4. **レーン（描画レイヤー順）**:
    - \`0\`: \`L1 BASE\`（最背面・背景向け）
    - \`1\`: \`L2 MID\`（中景・メインキャラ向け）
    - \`2\`: \`L3 OVER\`（前景・カットイン・テロップ向け）
    - \`3\`: \`L4 FX\`（最前面・エフェクト/フラッシュ向け）
 5. **指定可能な列挙値**:
-   - \`transitionIn\`: \`"cut"\` | \`"fade"\` | \`"zoomIn"\` | \`"zoomOut"\` | \`"slideUp"\` | \`"slideDown"\` | \`"slideLeft"\` | \`"slideRight"\` | \`"spinIn"\` | \`"flash"\` | \`"shake"\` | \`"glitch"\`
+   - \`transitionIn\`: \`"cut"\` | \`"fade"\` | \`"zoomIn"\` | \`"zoomOut"\` | \`"slideUp"\` | \`"slideDown"\` | \`"slideLeft"\` | \`"slideRight"\` | \`"spinIn"\` | \`"flash"\` | \`"shake"\` | \`"glitch"\` | \`"wipeDiagonal"\`（斜めワイプ, v8.1.6） | \`"irisCircle"\`（円形アイリス, v8.1.6） | \`"wipeDots"\`（ドットワイプ, v8.1.6）
    - \`blendMode\`: \`"source-over"\` | \`"screen"\` | \`"lighter"\` | \`"multiply"\` | \`"overlay"\` | \`"difference"\`
    - \`keyframes[].easing\`: \`"linear"\` | \`"easeIn"\` | \`"easeOut"\` | \`"easeInOut"\` | \`"step"\`（到達で切替） | \`"expoOut"\`（指数・勢いよく入って止まる） | \`"backOut"\`（終端で行き過ぎて戻る） | \`"quartOut"\`（4次・easeOutより強い） | \`"cubicOut"\`（easeOut と同一の別名。通常は easeOut を使う）
 6. **指定色の透明化（最大5セット・KFリニア補間）**:
@@ -564,9 +641,14 @@ function buildLlmGuideMarkdown() {
    - **プロシージャル図形・パターンクリップ (\`shapeStyle\`)**: 画像なしでCanvas直描き可能。\`shapeStyle\`: \`{ "type": "stripe" | "checker" | "halftone" | "burst" | "hudFrame" | "waveform" | "rect" | "circle" | "triangle", "color": "#f43f5e", "accentColor": "#38bdf8", "strokeWidth": 6, "fillOpacity": 0.85, "speed": 1, "density": 8, "width": 720, "height": 1280 }\`
    - **枠線＋ドロップシャドウ (\`frameStyle\`, v8.0.1)**: 画像・動画・MIDIステージのクリップにだけ付けられる任意項目。\`frameStyle\`: \`{ "borderWidth": 0〜64, "borderColor": "#ffffff", "borderRadius": 0〜128, "shadowBlur": 0〜128, "shadowOffsetX": -256〜256, "shadowOffsetY": -256〜256, "shadowColor": "rgba(0,0,0,0.45)" }\`（色は \`#rrggbb\` / \`rgba()\`）。描画順は「影 → 本体（borderRadius で角丸クリップ）→ 枠線」で、変形・回転・opacity・transition・blendMode に追従します。全項目が既定（枠0・影なし・角丸0）のクリップでは保存時に項目ごと落ちます。テキスト・図形クリップに付けると警告して無視されます。差分パッチではキー単位マージ、\`frameStyle: null\` で除去できます。v8.0.0 以前の版で開くと無視され、保存し直すと消えます。
    - **グリッチ＆RGB色収差**: \`filters\`（および \`keyframes[].filters\`）に \`rgbSplit\`（\`0\`〜\`30\`px）と \`glitch\`（\`0\`〜\`100\`%）を追加。
+   - **ピクセル処理フィルター (v8.1.3)**: \`filters\`（および \`keyframes[].filters\`、KF補間対応）に \`grayscale\`（\`0\`〜\`100\`%）・\`sepia\`（\`0\`〜\`100\`%）・\`invert\`（\`0\`〜\`100\`%）・\`temperature\`（色温度 \` -100\`〜\`+100\`、+で暖色）・\`vignette\`（周辺減光 \`0\`〜\`100\`%）・\`pixelate\`（モザイクのブロック \`0\`〜\`40\`px）・\`glow\`（発光 \`0\`〜\`100\`%）・\`posterize\`（階調数 \`2\`〜\`16\`、\`0\` で無効）・\`grain\`（フィルムグレイン \`0\`〜\`100\`%、フレーム番号シードの決定的ノイズ）を追加。全てピクセル処理で実現するため iPhone Safari でも効き、プレビューと書き出しで同じ絵になります。既定値の項目は保存時に落ちます。既存の \`blur\` も、ctx.filter が効かない環境では同じピクセル処理経路で描かれます。
+   - **すりガラス (背景ぼかし, \`backdropBlur\`, v8.1.3)**: クリップに付けられる任意項目 \`{ "px": 0〜40, "tint": 0〜100 }\`。その時点でフレームに描かれている下層を px だけぼかし、クリップ形状（frameStyle の角丸に追従）で切り取って戻し、乳白ティント（tint%）を重ねてから本体を描きます。全クリップ種別（画像・動画・MIDIステージ・テキスト・図形）に付けられます。\`px\` が 0 のときは保存時に項目ごと落ちます。差分パッチではキー単位マージ、\`backdropBlur: null\` で除去できます。v8.1.2 以前の版で開くと無視され、保存し直すと消えます。
+   - **コマ落とし (\`posterizeFps\`, v8.1.6)**: クリップの任意項目（数値 \`1\`〜\`60\`、例: \`8\` / \`12\` / \`15\` / \`24\`）。設定すると、そのクリップの KF 補間（transform / opacity / filters）と \`transitionIn\` の進行が \`floor(t × fps) / fps\` の階段状に評価され、コマ落とし（ポスタリゼーション・タイム）の動きになります。プレビューと書き出しで同じ絵になります。未設定のときは保存時に項目ごと落ちます。差分パッチでは数値で上書き、\`posterizeFps: null\` で除去できます。v8.1.5 以前の版で開くと無視され、保存し直すと消えます。
+   - **拍連動モディファイア (\`beatMod\`, v8.1.6)**: クリップの任意項目 \`{ "type": "bounce" | "pulse" | "spin", "amount": 数値, "perBeat": 1〜16（省略時1） }\`。プロジェクトの \`bpm\` / \`beatOffset\` の拍グリッドに同期して transform を揺らします。\`bounce\`: 拍ごとに縦へ跳ねる（\`amount\` は px、\`0\`〜\`400\`、省略時 \`24\`）。\`pulse\`: 拍ごとに拡縮が膨らんで戻る（\`amount\` は %、\`0\`〜\`200\`、省略時 \`20\`）。\`spin\`: 拍ごとに回転が累積する（\`amount\` は 度/拍、\`-720\`〜\`720\`、省略時 \`90\`。クリップ開始からの経過拍数で累積）。すべて決定的で、プレビューと書き出しで一致します。未設定・\`type\` 不正のときは保存時に項目ごと落ちます。差分パッチではキー単位マージ、\`beatMod: null\` で除去できます。v8.1.5 以前の版で開くと無視され、保存し直すと消えます。
+   - **幾何学ワイプ (v8.1.6)**: \`transitionIn\` に \`"wipeDiagonal"\`（左上から右下への斜めワイプ）・\`"irisCircle"\`（中心から広がる円形アイリス）・\`"wipeDots"\`（ハーフトーンのドットが育って開く）を追加。進行は \`transitionDuration\` とイージングに従い、クリップの変形・マスクに追従します。プレビューと書き出しで同じ絵になります。
    - **音圧連動拡張**: \`audioReactive\` に \`glitch\`（\`0\`〜\`1\`）と \`shake\`（\`0\`〜\`1\`）を追加。
-9. **v3.0.0 新機能（3秒までの動画/SE音声クリップ＆既存クリップ素材一括入れ替え）**:
-   - **ショート動画クリップ（最大10秒・トリム/スロー/倍速/反転対応）**: \`assets[]\` に \`mediaType: "video"\` として格納。クリップ側で \`videoLoopMode\`: \`"fit"\`（尺に伸縮・スロー/倍速）| \`"loop"\` | \`"hold"\`、\`videoTrimStart\` / \`videoTrimEnd\`（または \`videoTrimDuration\`）、\`videoSpeed\`（例: \`0.5\` でスロー、\`2.0\` で倍速）、\`duration\`（\`endTime\` 省略時の自動算出）を指定可能。
+9. **v3.0.0 新機能（動画/SE音声クリップ＆既存クリップ素材一括入れ替え）**:
+   - **ショート動画クリップ（最大10秒）**: 詳細は冒頭の「素材の種別（\`assets[]\`）」の動画の項を見てください。\`assets[]\` に \`mediaType: "video"\` として格納し、クリップ側で \`videoLoopMode\` / \`videoTrimStart\` / \`videoTrimEnd\` / \`videoSpeed\` を指定します。
    - **ショートSE・音声クリップ（最大3秒）**: \`assets[]\` に \`mediaType: "audio"\` として格納。クリップ側で \`volume\`（\`0.0\`〜\`2.0\`）を指定し、再生・動画書き出し時にBGMへリアルタイムミックスされます。
    - **プロMIX（歌みたMIX）の区間補正（v6.18.45〜）**: トップレベルに \`vocalSections: [{ "id": "vsec-…", "pitchSemitones": 0, "pitchCents": -12, "gainDb": 0, "offsetMs": 0 }]\` を書くと、区間ごとのピッチ（半音・セント）・音量・タイミング・ミュート・採用テイク（\`selectedTakeId\`）を変更できます。値は絶対値で、区間全体に一定でかかります。区間の中の一部だけを直すときは \`pitchEdits: [{ "start": 12.3, "end": 12.85, "cents": -35, "rampMs": 40 }]\`（区間全体の補正に足すセント・配列ごと置き換え）。耳で決めてほしい所はトップレベルの \`vocalReview: [{ "start", "end", "reason", "candidates": [0, -30, -60] }]\` で確認画面に出せます。区間IDと音程の分析結果は、プロMIX「🎼 音階分析」→「AIに渡す文章をコピー」で受け取れます。
    - **素材の一括差し替え**: 差分パッチJSONの \`clips[].assetId\` 変更や、スタジオ内「パッド」タブの「一括差し替え（例: 猫→犬）」機能で、配置済みクリップのタイミング・KF・エフェクトを維持したまま別素材へ一括置換できます。
@@ -576,7 +658,7 @@ function buildLlmGuideMarkdown() {
    - **単色シルエット化フィルター**: \`filters\`（および \`keyframes[].filters\`）に \`silhouetteColor\`（\`#rrggbb\`）と \`silhouetteStrength\`（\`0\`〜\`100\`%）を追加。透過PNG・動画・図形・テキストをアルファ保持のまま単色シルエット化（KF間のRGB色＆強度補間対応）。
 11. **v3.3.0 新機能（縦横独立スケール・完全中抜き文字・波形歪み・文字単位アニメ・タイリング/マルキー・ルビ・マスク・反転ブレンド）**:
    - **縦横独立スケール**: \`transform\` および \`keyframes[]\` に \`scaleX\` / \`scaleY\`（\`0.1\`〜\`4.0\`）を追加。
-   - **完全中抜き文字＆文字枠/塗り不透明度**: \`textStyle.style\` に \`"hollow"\`（輪郭線のみ）を追加。\`fillOpacity\`（\`0\`〜\`1\`）と \`strokeWidth\`（\`0\`〜\`24\`）も指定可能。
+   - **完全中抜き文字＆文字枠/塗り不透明度**: \`textStyle.style\` に \`"hollow"\`（輪郭線のみ）を追加。\`fillOpacity\`（\`0\`〜\`1\`）と \`strokeWidth\`（\`0\`〜\`48\`、v8.1.7 で上限拡張）も指定可能。
    - **波形歪みフィルター**: \`filters\` / \`keyframes[].filters\` に \`waveDistort\`（\`0\`〜\`100\`%）と \`waveFreq\`（\`1\`〜\`30\`）を追加。
    - **文字単位アニメ＆タイリング/マルキー**: \`textAnim\` に \`"charScatter"\` / \`"charJitter"\` / \`"charDelay"\` を追加。\`textStyle\` に \`repeatX\` / \`repeatY\`（\`1\`〜\`12\`）、\`marqueeSpeed\`（\`-600\`〜\`600\`）、\`marqueeAlt\`（真偽値）を追加。
    - **ルビ（振り仮名）記法**: \`{漢字|るび}\` または \`{倍率:漢字|るび}\` 記法に対応（横書き直上・縦書き右配置）。
@@ -599,6 +681,9 @@ function buildLlmGuideMarkdown() {
    - \`exportRequest.mode\` に \`"gif"\` / \`"apng"\` / \`"webp"\` を指定すると、指定範囲・指定グループをアニメーション画像として自動書き出しできます。
    - 追加指定可能パラメータ: \`resolution\`（\`"180p"\`|\`"270p"\`|\`"360p"\`|\`"480p"\`|\`"720p"\`）、\`fps\`（\`5\`〜\`24\`）、\`loopCount\`（\`0\`=無限 / \`1\`=1回）、\`transparentBg\`（背景透過 \`true\`/\`false\`）、\`gifColors\`（\`64\`|\`128\`|\`256\`）、\`gifDither\`（\`true\`/\`false\`）、\`webpQuality\`（\`30\`〜\`100\`）。
    - \`aiGuide.actions[]\` コマンドとして \`"exportGif"\` / \`"exportApng"\` / \`"exportWebp"\` / \`"exportAnimatedImage"\` も利用可能です。
+15. **v8.1.10 AI確認用動画の画面構成と状態の印**:
+   - AI確認用動画（HUD付）は「上の帯＋ステージ＋下の帯」の縦並びで、帯はステージの外に付くため絵を隠しません。ステージ部分は本番と同じ描画が等倍で入ります。
+   - 上の帯の最下段に状態の印3行（\`STATE #状態ハッシュ CLIPS クリップ総数 EDITS AI編集履歴の件数\` / \`FILE 最後に開いたファイル名\` / \`LAST 最後に適用したAIパッチの日時と要約\`）が焼き込まれ、AIループ調整の引き継ぎテキストの先頭にも同じ3行が載ります。動画とテキストの印が違えば、別の状態から書き出されたものです。
 
 ${AI_ASSET_ADD_GUIDE_MD}
 `;
@@ -646,6 +731,105 @@ function normalizeRigPoses(list) {
     });
 }
 
+// v8.1.6: textStyle のハードシャドウ項目の正規化（読込・保存の共通処理）。
+// 影キーを持たない textStyle はそのまま返す（保存バイトを変えない）。
+// 両オフセット 0 なら影キーごと落とし、非0 ならクランプ＋色検証して残す。
+function normalizeTextStyleShadow(textStyle) {
+  if (!textStyle || typeof textStyle !== 'object') return textStyle;
+  const hasShadowKeys =
+    textStyle.shadowOffsetX !== undefined ||
+    textStyle.shadowOffsetY !== undefined ||
+    textStyle.shadowColor !== undefined;
+  if (!hasShadowKeys) return textStyle;
+  const shX = Math.max(-256, Math.min(256, Math.round(Number(textStyle.shadowOffsetX ?? 0) || 0)));
+  const shY = Math.max(-256, Math.min(256, Math.round(Number(textStyle.shadowOffsetY ?? 0) || 0)));
+  const next = { ...textStyle };
+  delete next.shadowOffsetX;
+  delete next.shadowOffsetY;
+  delete next.shadowColor;
+  if (shX !== 0 || shY !== 0) {
+    const shColRaw = String(textStyle.shadowColor || '');
+    next.shadowOffsetX = shX;
+    next.shadowOffsetY = shY;
+    next.shadowColor =
+      /^#[0-9a-fA-F]{6}$/.test(shColRaw) || /^rgba?\(\s*[0-9.,%\s]+\)$/.test(shColRaw)
+        ? shColRaw
+        : 'rgba(0,0,0,0.55)';
+  }
+  return next;
+}
+
+// v8.1.7: 保存・読込・パッチ適用で使う textStyle 正規化の合成。
+// ハードシャドウ（v8.1.6）と計算エフェクト（weightBoost / fillPattern /
+// outline2 / letterSpacing / strokeWidth 上限48）の両方を揃える。
+// どちらも未使用なら元のオブジェクトをそのまま返し、保存バイトを変えない。
+function normalizeTextStyleForSave(textStyle, hasEffectSet = false) {
+  const shadowNormalized = hasEffectSet ? textStyle : normalizeTextStyleShadow(textStyle);
+  return normalizeComputedTextStyle(shadowNormalized, { hasEffectSet });
+}
+
+function clipEffectKind(clip, asset) {
+  if (clip?.textStyle || asset?.textStyle) return 'text';
+  if (clip?.shapeStyle || asset?.shapeStyle || asset?.mediaType === 'midi' || asset?.isAudio) return null;
+  if (asset?.isVideo || asset?.mediaType === 'video') return 'video';
+  return asset ? 'image' : null;
+}
+
+function readEffectSetsField(obj) {
+  if (!obj || typeof obj !== 'object') return undefined;
+  const legacy = obj.textEffectSets;
+  const current = obj.effectSets;
+  if (legacy && typeof legacy === 'object' && current && typeof current === 'object') {
+    return { ...legacy, ...current };
+  }
+  return current !== undefined ? current : legacy;
+}
+
+// v8.1.7: 未知の effectSet 名への警告（素の文字で描かれる旨を明示する）。
+// 同じ名前は1回だけ警告する。未知のエフェクト type の警告は
+// normalizeEffectSets が出す。
+function collectEffectSetWarnings(clips, deck, projectSets, warnings) {
+  if (!warnings) return;
+  const deckById = new Map((deck || []).map((d) => [d.id, d]));
+  const seen = new Set();
+  for (const clip of clips || []) {
+    const asset = deckById.get(clip?.assetId);
+    const name = normalizeEffectSetName(
+      clip?.effectSet || clip?.textStyle?.effectSet || asset?.textStyle?.effectSet
+    );
+    if (!name) continue;
+    const kind = clipEffectKind(clip, asset);
+    const key = `${kind || 'other'}:${name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const local = [];
+    const resolved = resolveEffectSet(name, projectSets, kind, local);
+    if (!resolved.found) {
+      warnings.push(
+        `エフェクトセット「${name}」が見つかりません（組み込みにもプロジェクト定義にもありません）。セットなしで描画されます`
+      );
+    } else {
+      warnings.push(...local);
+    }
+  }
+}
+
+// v8.1.7: パッチの effectSets マージ（名前単位で上書き、null で削除）。
+function mergeEffectSetsPatch(currentSets, parsedSets, warnings) {
+  const next = { ...normalizeEffectSets(currentSets) };
+  if (!parsedSets || typeof parsedSets !== 'object' || Array.isArray(parsedSets)) return next;
+  for (const [name, list] of Object.entries(parsedSets)) {
+    const key = String(name).trim().slice(0, 80);
+    if (!key) continue;
+    if (list === null) {
+      delete next[key];
+    } else {
+      next[key] = normalizeEffectSets({ [key]: list }, warnings)[key] || [];
+    }
+  }
+  return next;
+}
+
 function buildSerializedClips(clips, deckMap) {
   const sortedClips = [...clips].sort(
     (a, b) => a.lane - b.lane || a.startTime - b.startTime
@@ -670,6 +854,8 @@ function buildSerializedClips(clips, deckMap) {
       : {}),
     ...(clip.parentId ? { parentId: String(clip.parentId) } : {}),
     ...(Array.isArray(clip.assetSwaps) && clip.assetSwaps.length > 0 ? { assetSwaps: normalizeAssetSwaps(clip.assetSwaps) } : {}),
+    ...(clip.swapMorph && typeof clip.swapMorph === 'object' ? { swapMorph: normalizeSwapMorph(clip.swapMorph) } : {}), // v8.1.13
+    ...(normalizeDye(clip.dye) ? { dye: normalizeDye(clip.dye) } : {}), // v8.2.0
     // v6.18.37: OFF にしても割り当て（目・口の差分ID）は残す（従来は保存すると設定ごと消え、ONに戻すと割り当てやり直しだった）
     ...(clip.autoBlink && (clip.autoBlink.enabled || clip.autoBlink.closedId || clip.autoBlink.openId || clip.autoBlink.halfId)
       ? { autoBlink: normalizeAutoBlink(clip.autoBlink) }
@@ -702,7 +888,7 @@ function buildSerializedClips(clips, deckMap) {
       ...(clip.videoTrimEnd !== undefined ? { videoTrimEnd: Number(clip.videoTrimEnd) } : {}),
     ...(clip.textStyle
       ? {
-          textStyle: clip.textStyle,
+          textStyle: normalizeTextStyleForSave(clip.textStyle, Boolean(normalizeEffectSetName(clip.effectSet || clip.textStyle?.effectSet))),
           textAnim: clip.textAnim || 'none',
           animSpeed: round4(clip.animSpeed ?? 1),
         }
@@ -717,6 +903,32 @@ function buildSerializedClips(clips, deckMap) {
     ...(clip.frameStyle && !clip.textStyle && !clip.shapeStyle && frameStyleHasEffect(normalizeFrameStyle(clip.frameStyle))
       ? {
           frameStyle: normalizeFrameStyle(clip.frameStyle),
+        }
+      : {}),
+    // v8.1.3: すりガラス（背景ぼかし）も「効果があるときだけ」出す
+    ...(backdropBlurHasEffect(normalizeBackdropBlur(clip.backdropBlur))
+      ? {
+          backdropBlur: normalizeBackdropBlur(clip.backdropBlur),
+        }
+      : {}),
+    // v8.1.6: posterizeFps（コマ落とし）も「設定があるときだけ」出す
+    ...(normalizePosterizeFps(clip.posterizeFps)
+      ? {
+          posterizeFps: normalizePosterizeFps(clip.posterizeFps),
+        }
+      : {}),
+    // v8.1.6: beatMod（拍連動）も「設定があるときだけ」出す
+    ...(normalizeBeatMod(clip.beatMod)
+      ? {
+          beatMod: normalizeBeatMod(clip.beatMod),
+        }
+      : {}),
+    // v8.1.7: エフェクトセットはクリップ直下の名前参照だけを出す
+    ...(normalizeEffectSetName(clip.effectSet || clip.textStyle?.effectSet || deckMap[clip.assetId]?.textStyle?.effectSet)
+      ? {
+          effectSet: normalizeEffectSetName(
+            clip.effectSet || clip.textStyle?.effectSet || deckMap[clip.assetId]?.textStyle?.effectSet
+          ),
         }
       : {}),
     transform: {
@@ -747,6 +959,8 @@ function buildSerializedClips(clips, deckMap) {
       waveFreq: Number(clip.filters?.waveFreq ?? 8),
       silhouetteColor: /^#[0-9a-fA-F]{6}$/.test(String(clip.filters?.silhouetteColor || '')) ? String(clip.filters.silhouetteColor).toLowerCase() : '#000000',
       silhouetteStrength: Math.max(0, Math.min(100, Number(clip.filters?.silhouetteStrength ?? 0) || 0)),
+      // v8.1.3: 新フィルターは既定値でない項目だけ（バイト同一の担保）
+      ...pickPixelFilters(clip.filters),
     },
     audioReactive: {
       zoom: round4(clip.audioReactive?.zoom ?? 0),
@@ -798,6 +1012,8 @@ export function buildProjectPayload({
   audioFiles = null,
   assetsManifest = null,
   groupNames = {},
+  effectSets = {}, // v8.1.7: プロジェクト定義テキストエフェクトセット
+  fileNameBase = '', // v8.1.8: 保存ファイル名のベース（空なら従来名）
   assetGroups = [],
   sceneGroups = [],
   stills = [],
@@ -848,9 +1064,9 @@ export function buildProjectPayload({
         id: item.id,
         name: item.name,
         file: `assets/${String(i + 1).padStart(2, '0')}_${sanitizeFileSegment(item.name, item.id)}.png`,
-        width: item.canvas?.width || STAGE_WIDTH,
-        height: item.canvas?.height || 960,
-        ...(item.isText ? { isText: true, textStyle: item.textStyle } : {}),
+        width: item.canvas?.width || (item.isText ? TEXT_CARD_WIDTH : STAGE_WIDTH),
+        height: item.canvas?.height || TEXT_CARD_HEIGHT,
+        ...(item.isText ? { isText: true, textStyle: normalizeTextStyleForSave(item.textStyle) } : {}),
       };
     });
 
@@ -871,6 +1087,16 @@ export function buildProjectPayload({
     ),
   ];
 
+  // v8.1.6: _guide の transitionIn 列挙も v7.0.33 の easing と同じ作法。
+  // 従来の12種を基本に、このプロジェクトで実際に使われている幾何学
+  // ワイプだけを足す（常時列挙にするとワイプ未使用のプロジェクトでも
+  // v8.1.5 と保存バイトがずれるため。完全な列挙は LLM ガイド・
+  // ハンドオフ凡例・紹介仕様側が担う）。
+  const guideTransitions = [
+    ...TRANSITIONS.map((t) => t.id).filter((id) => !WIPE_TRANSITION_IDS.includes(id)),
+    ...WIPE_TRANSITION_IDS.filter((id) => (clips || []).some((c) => c?.transitionIn === id)),
+  ];
+
   return {
     format: 'vermilion-studio-project',
     // v8.0.0: 形式バージョンを 3.0.0 へ上げた。MIDI メイン (audio.kind)
@@ -885,7 +1111,7 @@ export function buildProjectPayload({
       lanes: { 0: 'L1 BASE (back)', 1: 'L2 MID', 2: 'L3 OVER (text/cut-in)', 3: 'L4 FX (front)' },
       timeUnits: 'Clip startTime/endTime are absolute seconds. Keyframe time is relative seconds from clip startTime.',
       enums: {
-        transitionIn: TRANSITIONS.map((t) => t.id),
+        transitionIn: guideTransitions,
         textAnim: TEXT_ANIMATIONS.map((t) => t.id),
         blendMode: BLEND_MODES.map((b) => b.id),
         fitMode: ['contain', 'cover', 'native'],
@@ -984,6 +1210,16 @@ export function buildProjectPayload({
         : {}),
     },
     ...(groupNames && Object.keys(groupNames).length > 0 ? { groupNames: { ...groupNames } } : {}),
+    // v8.1.7: プロジェクト定義エフェクトセット（あるときだけ書く。
+    // 無いプロジェクトの保存バイトは v8.1.6 と一致する）
+    ...(Object.keys(normalizeEffectSets(effectSets)).length > 0
+      ? { effectSets: normalizeEffectSets(effectSets) }
+      : {}),
+    // v8.1.8: 保存ファイル名のベース（あるときだけ書く。無い
+    // プロジェクトの保存バイトは v8.1.7 と一致する）
+    ...(sanitizeFileNameBase(fileNameBase)
+      ? { fileNameBase: sanitizeFileNameBase(fileNameBase) }
+      : {}),
     ...(normalizeAssetGroups(assetGroups).length > 0 ? { assetGroups: normalizeAssetGroups(assetGroups) } : {}),
     ...(normalizeSceneGroups(sceneGroups).length > 0 ? { sceneGroups: normalizeSceneGroups(sceneGroups) } : {}),
     ...(normalizeStills(stills).length > 0 ? { stills: normalizeStills(stills) } : {}),
@@ -1010,6 +1246,15 @@ export function buildProjectPayload({
   };
 }
 
+// v8.1.8: 保存ファイル名の日時スタンプ（YYYYMMDD_HHMM、従来どおり）。
+function formatSaveStamp(now = new Date()) {
+  return `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
+    now.getDate()
+  ).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(
+    now.getMinutes()
+  ).padStart(2, '0')}`;
+}
+
 export function exportProjectJson(params) {
   if (!params?.audioData) {
     throw new Error('保存する音源データがありません');
@@ -1017,13 +1262,7 @@ export function exportProjectJson(params) {
   const payload = buildProjectPayload(params);
   const text = JSON.stringify(payload, null, 2) + '\n';
   const blob = new Blob([text], { type: 'application/json' });
-  const now = new Date();
-  const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
-    now.getDate()
-  ).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(
-    now.getMinutes()
-  ).padStart(2, '0')}`;
-  const fileName = `vermilion_project_${stamp}.json`;
+  const fileName = projectSaveFileName(params.fileNameBase, formatSaveStamp(), 'json');
   const url = URL.createObjectURL(blob);
   const file = new File([blob], fileName, { type: 'application/json' });
   return { url, file, fileName, text };
@@ -1216,7 +1455,13 @@ function buildRigPartDetailLine(c, deckMap, s, e) {
         count: swaps.length,
         items: shownSwaps.map((sw) => {
           const nm = deckMap?.[sw.assetId]?.name;
-          return { time: rigNum(sw.time, 3), assetId: sw.assetId, ...(nm && nm !== sw.assetId ? { name: nm } : {}) };
+          return {
+            time: rigNum(sw.time, 3),
+            assetId: sw.assetId,
+            ...(nm && nm !== sw.assetId ? { name: nm } : {}),
+            ...(sw.morph !== undefined ? { morph: sw.morph } : {}),
+            ...(sw.morphTo !== undefined ? { morphTo: sw.morphTo } : {}),
+          };
         }),
         // v7.0.31 (A-8-④): 省略分は件数に加えて最初と最後の時刻も添える
         ...(omittedSwaps.length > 0
@@ -1224,6 +1469,8 @@ function buildRigPartDetailLine(c, deckMap, s, e) {
           : {}),
       };
     }
+    if (c.swapMorph) row.swapMorph = normalizeSwapMorph(c.swapMorph); // v8.1.13
+    if (normalizeDye(c.dye)) row.dye = normalizeDye(c.dye); // v8.2.0
     if (c.springFollow?.enabled) {
       const sf = normalizeSpringFollow(c.springFollow);
       row.springFollow = { intensity: rigNum(sf.intensity, 2), lagSec: rigNum(sf.lagSec, 3), maxDeg: rigNum(sf.maxDeg, 1) };
@@ -1285,7 +1532,7 @@ function selectRigLinesWithinBudget(items, budget = RIG_DETAIL_CHAR_BUDGET, rece
 }
 
 // v7.0.30: 非リグクリップのフィルタ（背景のエフェクト等）を、既定値と違う項目だけに絞る
-const LOOP_FILTER_DEFAULTS = { brightness: 100, contrast: 100, saturate: 100, hue: 0, blur: 0, rgbSplit: 0, glitch: 0, waveDistort: 0, waveFreq: 8, silhouetteColor: '#000000', silhouetteStrength: 0 };
+const LOOP_FILTER_DEFAULTS = { brightness: 100, contrast: 100, saturate: 100, hue: 0, blur: 0, rgbSplit: 0, glitch: 0, waveDistort: 0, waveFreq: 8, silhouetteColor: '#000000', silhouetteStrength: 0, grayscale: 0, sepia: 0, invert: 0, temperature: 0, vignette: 0, pixelate: 0, glow: 0, posterize: 0, grain: 0 };
 function compactNonDefaultFilters(filters) {
   if (!filters || typeof filters !== 'object') return null;
   const norm = normalizeFilters(filters);
@@ -1313,13 +1560,32 @@ export function buildAiLoopPromptPackage({
   targetScopeLabel = '',
   aiEditHistory = [],
   references = [],
+  effectSets = null,
+  fileNameBase = '', // v8.1.8: 現在の保存ファイル名ベース（あるときだけ文脈に載せる）
   includeFullSpec = false,
   fullSpecText = '',
   appVersion = '',
   aiTextOnly = false,
+  stateMark = null, // v8.1.10: 状態の印（app が動画と同じものを渡す。無ければここで作る）
 }) {
   const fullDur = Math.max(0.1, audioData?.duration || 0);
   const s = Math.max(0, Math.min(fullDur, Number(rangeStart) || 0));
+  // v8.1.10: 確認用動画の上の帯に焼き込まれる印と同じものをテキスト先頭に載せる
+  const effStateMark = isAiStateMark(stateMark)
+    ? stateMark
+    : buildAiStateMark({
+        clips,
+        deckMap,
+        audioData,
+        bpm,
+        beatOffset,
+        stageSize: { width: STAGE_WIDTH, height: STAGE_HEIGHT },
+        bgConfig,
+        effectSets,
+        fileNameBase,
+        aiEditHistory,
+      });
+  const stateMarkBlock = formatAiStateMarkTextBlock(effStateMark, { appVersion: appVersion || APP_VERSION });
   const e =
     rangeEnd === null || rangeEnd === undefined
       ? fullDur
@@ -1383,6 +1649,7 @@ export function buildAiLoopPromptPackage({
         if (kinds) item.easings = kinds;
       }
     }
+    if (c.effectSet) item.effectSet = c.effectSet;
     if (c.aiComment) item.aiComment = c.aiComment;
     return item;
   });
@@ -1419,6 +1686,14 @@ export function buildAiLoopPromptPackage({
     // 版ごとの仕様・攻略本を引くための目印（Gemini の消費者側検品の指摘）。
     // 呼び出し側が appVersion を渡せばそれを、無ければ自版の APP_VERSION を使う。
     studioVersion: appVersion || APP_VERSION,
+    // v8.1.10: 状態の印（確認用動画の STATE 行と同じ値）
+    stateMark: {
+      hash: effStateMark.hash,
+      clipCount: effStateMark.clipCount,
+      editCount: effStateMark.editCount,
+      ...(effStateMark.fileName ? { fileName: effStateMark.fileName } : {}),
+      ...(effStateMark.lastPatch ? { lastPatch: effStateMark.lastPatch } : {}),
+    },
     audio: {
       name: audioData?.name || 'audio.wav',
       duration: round4(fullDur),
@@ -1431,6 +1706,8 @@ export function buildAiLoopPromptPackage({
     ...(mutedLaneList.length > 0 ? { mutedLanes: mutedLaneList } : {}),
     ...(lockedLaneList.length > 0 ? { lockedLanes: lockedLaneList } : {}),
     ...(soloSet ? { activeGroupIds: Array.from(soloSet), scopeLabel: targetScopeLabel || '指定グループのみ' } : {}),
+    ...(effectSets && Object.keys(normalizeEffectSets(effectSets)).length > 0 ? { effectSets: normalizeEffectSets(effectSets) } : {}),
+    ...(sanitizeFileNameBase(fileNameBase) ? { fileNameBase: sanitizeFileNameBase(fileNameBase) } : {}),
     clipsInRange: compactItems,
   };
 
@@ -1453,7 +1730,7 @@ export function buildAiLoopPromptPackage({
 - \`keyframes.sameInAll\` は全キーフレームで同じ値、\`range\` は最小〜最大、\`inRange\` は対象区間の中（前後1個を含む）の値（\`time\` はクリップ開始からの相対秒）。キーフレームの全件は省略しています（全件が必要ならプロジェクトZIPの \`project.json\` を頼んでください）。
 - \`keyframes.zIndex.transitions\` は重なり順の切り替わり（[クリップ開始からの相対秒, z] の列。値が変わる点と、同値が続く区間の両端を載せ、同じ値が3点以上続く中間点だけを省きます。残りは \`rest\` 件で \`restRange\` はその最初と最後の時刻）。zIndex は既定で線形補間され、描画時に整数化されます。キーフレーム／クリップの \`zMode\` が \`"step"\` の区間は、到達した瞬間に切り替わります。\`"step"\` の区間が1つでもある場合は、要約に \`zMode: "step"\` が付きます。
 - \`keyframes.easings\` はそのパーツのキーフレームが使うイージングの種別です（すべて既定の \`easeOut\` のときは省略されます）。
-- \`assetSwaps\` があるパーツは、表示素材がクリップ開始からの相対秒 \`time\` で \`assetId\` の素材へ切り替わります（表情・顔角度の差し替え。items は先頭のみ、残りは \`rest\` 件で \`restRange\` はその最初と最後の時刻）。\`springFollow\` は親の動きへの遅れ追従（物理の揺れ）、\`parallaxDepth\` は視差の深さ（-1〜1）、\`autoBlink\` / \`autoLipSync\` は自動まばたき／口パクが有効なパーツとその主要パラメータです（要約には自動制御が使う素材の \`openId\` / \`halfId\` / \`closedId\` も、割り当てがあるものだけ載ります）。${rigOmittedNote}
+- \`assetSwaps\` があるパーツは、表示素材がクリップ開始からの相対秒 \`time\` で \`assetId\` の素材へ切り替わります（表情・顔角度の差し替え。items は先頭のみ、残りは \`rest\` 件で \`restRange\` はその最初と最後の時刻）。\`springFollow\` は親の動きへの遅れ追従（物理の揺れ）、\`parallaxDepth\` は視差の深さ（-1〜1）、\`autoBlink\` / \`autoLipSync\` は自動まばたき／口パクが有効なパーツとその主要パラメータです（要約には自動制御が使う素材の \`openId\` / \`halfId\` / \`closedId\` も、割り当てがあるものだけ載ります）。\`swapMorph\` は絵の切り替えを変形でつなぐ設定（v8.1.13。\`duration\` 秒かけて次の絵になり、子パーツも一緒に動く）、\`items[].morph\` は切替ごとの秒数（0＝カット）、\`items[].morphTo\` は途中で止める割合です。${rigOmittedNote}
 \`\`\`json
 ${rigLines.join('\n')}
 \`\`\`
@@ -1486,6 +1763,13 @@ ${rigLines.join('\n')}
 - \`textStyle.style\`（文字装飾スタイル）: ${TEXT_STYLE_IDS.map((s) => `\`"${s}"\``).join(' | ')}
 - \`easing\`（キーフレーム補間）: ${EASING_ENUM_ORDER.map((s) => `\`"${s}"\``).join(' | ')}（\`cubicOut\` は \`easeOut\` と同一の別名）
 - \`frameStyle\`（枠線＋影・画像/動画/MIDIステージのクリップのみ）: \`{ "borderWidth": 0〜64, "borderColor": "#ffffff", "borderRadius": 0〜128, "shadowBlur": 0〜128, "shadowOffsetX": -256〜256, "shadowOffsetY": -256〜256, "shadowColor": "rgba(0,0,0,0.45)" }\`（色は \`#rrggbb\` / \`rgba()\`、パッチではキー単位マージ・\`null\` で除去）
+- \`backdropBlur\`（すりガラス・全クリップ種別）: \`{ "px": 0〜40, "tint": 0〜100 }\`（下層をぼかしてクリップ形状で戻す背景ぼかし＋乳白ティント。パッチではキー単位マージ・\`null\` で除去）
+- \`filters\` の追加項目（v8.1.3・KF補間対応）: \`grayscale\` 0〜100% / \`sepia\` 0〜100% / \`invert\` 0〜100% / \`temperature\` -100〜+100 / \`vignette\` 0〜100% / \`pixelate\` 0〜40px / \`glow\` 0〜100% / \`posterize\` 2〜16（0で無効） / \`grain\` 0〜100%
+- \`posterizeFps\`（コマ落とし・v8.1.6）: 数値 1〜60（例: 8 / 12 / 15 / 24）。KF補間と \`transitionIn\` の進行を \`floor(t × fps) / fps\` で評価する（パッチでは数値で上書き・\`null\` で除去）
+- \`beatMod\`（拍連動・v8.1.6）: \`{ "type": "bounce" | "pulse" | "spin", "amount": 数値, "perBeat": 1〜16（省略時1） }\`（bounce の amount は px 0〜400・省略時24、pulse は % 0〜200・省略時20、spin は 度/拍 -720〜720・省略時90。プロジェクトの bpm / beatOffset に同期。パッチではキー単位マージ・\`null\` で除去）
+- \`textStyle\` のハードシャドウ（v8.1.6）: \`shadowOffsetX\` / \`shadowOffsetY\`（-256〜256px）+ \`shadowColor\`（\`#rrggbb\` / \`rgba()\`、省略時 \`rgba(0,0,0,0.55)\`）。ぼかしなしのオフセット影（パッチでは textStyle のキー単位マージ）
+- エフェクトセット（v8.1.7）: クリップ直下 \`effectSet: "名前"\` で順序付きエフェクト列を適用（テキスト・画像・動画共通、textStyle の中ではない）。組み込み「パチンコフォント化」「太フチ字幕」「網点レトロ」「ステッカー化」「ゼリー化」。プロジェクト定義はトップレベル \`effectSets: { 名前: [{type, ...}] }\`（同名はプロジェクト定義が優先、パッチでは名前単位上書き・null 削除、クリップの effectSet は文字列上書き・null 除去）。型: letterSpacing / weightBoost（テキスト）/ dilate / halftone / outline / outline2 / shadow / grayscale / sepia / invert / temperature / vignette / pixelate / glow / posterize / grain / blur / silhouette（画像・動画）/ jellyWobble / wave（変形・全種別）。未知の名前は警告してセットなし、合わない型は警告して飛ばす。セットは上部メニューの「エフェクト制作」でも手で作って登録できる（v8.1.9）
+- \`fileNameBase\`（保存ファイル名のベース・v8.1.8）: トップレベルの任意文字列。書くと保存名が \`{ベース}_{YYYYMMDD_HHMM}.zip\` / \`.json\`（分割パートは \`{ベース}_part{n}of{N}_...zip\`）になり、未設定なら従来の \`vermilion_project_{日時}\` 形式で項目自体も保存されない。パッチでは文字列上書き・\`null\` で除去。新規プロジェクトでは内容が分かる名前（曲名・作品名）を最初から入れること
 - ここに無い値を書くと、既定値への置き換え／未適用として適用時警告が出ます（黙って通ることはありません）。
 
 `;
@@ -1506,7 +1790,7 @@ ${assetList.map((a) => JSON.stringify(a)).join('\n')}
     : '';
   const sampleGroupIds = soloSet ? JSON.stringify(Array.from(soloSet)) : '["grp-chorus1"]';
 
-  return `${scopeHeader}添付のAI確認用動画（${s.toFixed(1)}s〜${e.toFixed(1)}s）の音声・波形・字幕・演出タイミングを確認し、気になる箇所やズレを修正してください。
+  return `${stateMarkBlock}${scopeHeader}添付のAI確認用動画（${s.toFixed(1)}s〜${e.toFixed(1)}s）の音声・波形・字幕・演出タイミングを確認し、気になる箇所やズレを修正してください。
 
 出力は以下のいずれかの形式で返してください（アプリに貼付または読込すると自動適用＋指定設定での動画書き出しが即開始されます）：
 1. **差分パッチJSON（\`vermilion-studio-patch\`）**（テキスト修正・タイミング調整のみの場合）
@@ -1553,10 +1837,11 @@ ${aiTextOnly
 
 ### パッチの反映方法 早見表（マージ／全置換）
 - \`clips[]\`（idで照合）: **部分マージ**。書いたフィールドだけが変わり、書かなかったフィールド・クリップはそのまま残ります。
-- \`clips[].transform\` / \`textStyle\` / \`autoBlink\` / \`frameStyle\` などのオブジェクト: **キー単位のマージ**（書いたキーだけ上書き）。\`frameStyle\` は \`null\` を書くと除去されます。
+- \`clips[].transform\` / \`textStyle\` / \`autoBlink\` / \`frameStyle\` / \`backdropBlur\` / \`beatMod\` / \`swapMorph\` などのオブジェクト: **キー単位のマージ**（書いたキーだけ上書き）。\`frameStyle\` / \`backdropBlur\` / \`beatMod\` / \`swapMorph\` は \`null\` を書くと除去されます。\`posterizeFps\` は数値で上書き、\`null\` で除去されます。
 - \`clips[].keyframes\`: **配列の全置換**。全件を書く必要があります（一部だけ変えるなら \`keyframesEdit\` を使ってください）。
 - \`clips[].keyframesEdit\`: 既存キーフレームの**値だけ**を変更（時間・個数・イージングは変わりません）。
 - \`clips[].colorKeys\`: **配列の全置換**。
+- \`clips[].dye\`（この色に染める）: \`enabled\` は単独で変更でき、\`colors\` は**配列の全置換**。\`null\` で除去。
 - \`clips[].mask\`: **キー単位のマージ**（書いたキーだけ上書き）。
 - \`clips[].assetSwaps\` / \`expressions\` / \`poses\`: **配列の全置換**。
 - \`addClips[]\`: 新規クリップとして**追加**されます。ただし同じIDのクリップが既にある場合は、重複追加せず**置き換え**になります（適用時警告が出ます。同じパッチを2回適用しても結果は変わりません）。
@@ -1592,7 +1877,7 @@ ${lines.join('\n')}
 `;
 })()}
 ${referencesBlock ? `### リファレンス（同梱ドキュメント）\n${referencesBlock}\n` : ''}${assetListBlock}### 対象区間の現在のクリップ定義 (${compactItems.length}件・1クリップ1行)
-- \`studioVersion\` は、このハンドオフを生成したスタジオの版です（仕様や攻略本はこの版のものを参照してください）。\`stage\` はステージ寸法 [幅, 高さ] px（プロジェクトごとに変わります。既定は 720×1280。座標はこの寸法に対する中心原点の論理座標で、パッチの \`stage: {width, height}\` でサイズだけ変更もできますがクリップの座標は変換されません）、\`bgConfig\` は背景色、\`mutedLanes\` / \`lockedLanes\` はミュート中／ロック中のレーン番号です（ミュート中のレーンは確認用動画に映りません）。\`mutedLanes\` / \`lockedLanes\` は、該当するレーンが無い場合はキー自体を省略します。ロックは手作業の編集を防ぐためのもので、パッチの適用はロック中のレーンのクリップにもそのまま効きます。
+- \`studioVersion\` は、このハンドオフを生成したスタジオの版です（仕様や攻略本はこの版のものを参照してください）。\`stateMark\` は先頭の「状態の印」と同じ値（状態ハッシュ・クリップ総数・AI編集履歴の件数・開いたファイル・最後に適用したAIパッチ）で、確認用動画の上の帯の STATE 行と照合するためのものです（v8.1.10）。\`stage\` はステージ寸法 [幅, 高さ] px（プロジェクトごとに変わります。既定は 720×1280。座標はこの寸法に対する中心原点の論理座標で、パッチの \`stage: {width, height}\` でサイズだけ変更もできますがクリップの座標は変換されません）、\`bgConfig\` は背景色、\`mutedLanes\` / \`lockedLanes\` はミュート中／ロック中のレーン番号です（ミュート中のレーンは確認用動画に映りません）。\`mutedLanes\` / \`lockedLanes\` は、該当するレーンが無い場合はキー自体を省略します。ロックは手作業の編集を防ぐためのもので、パッチの適用はロック中のレーンのクリップにもそのまま効きます。
 - 非リグクリップの \`x\` / \`y\` はステージ中心からの位置、\`scale\` は拡大率、\`z\` は重なり順（省略時は x=0 / y=0 / scale=1 / z=0）。テキストは \`fontSize\` / \`color\` / \`style\`、エフェクトが掛かったクリップは \`filters\`（既定値と違う項目だけ）も載ります。キーフレームがあるクリップには \`kfCount\`（件数）、既定以外の入り演出には \`transition\`、文字アニメには \`textAnim\`、既定（\`easeOut\`）以外のイージングが混ざるクリップには \`easings\`（種別の列挙）が付きます（いずれも該当するときだけ）。
 \`\`\`json
 ${compactRangeContextJson(rangeContext)}
@@ -1622,6 +1907,8 @@ export async function exportProjectZip({
   exportConfig = { fps: EXPORT_FPS, bitrate: 6_000_000 },
   compressAudioToAac = true,
   groupNames = {},
+  effectSets = {},
+  fileNameBase = '', // v8.1.8: 保存ファイル名のベース（空なら従来名）
   assetGroups = [],
   sceneGroups = [],
   stills = [],
@@ -1692,7 +1979,7 @@ export async function exportProjectZip({
       `元サイズ ${(rawWavBytes / (1024 * 1024)).toFixed(1)} MB`
     );
     // v6.16.0: 書き出しモジュールは保存時にだけ読み込む（起動を軽くする）
-    const { encodeAudioBufferToM4aBlob } = await import('./exporter.js?ver=8.1.1');
+    const { encodeAudioBufferToM4aBlob } = await import('./exporter.js?ver=8.2.0');
     const m4aBlob = await encodeAudioBufferToM4aBlob(audioData.audioBuffer, {
       bitrate: 160_000,
       onProgress: (p, det) => {
@@ -1768,6 +2055,7 @@ export async function exportProjectZip({
   // with no canvas) is never claimed as included. The manifest
   // entry itself is kept so the asset ID survives a reload.
   const writtenAssetIds = new Set();
+  const lostImages = []; // v8.1.12: 絵の中身が失われていて直せなかった素材の名前
   const totalDeck = Math.max(1, deck.length);
 
   for (let i = 0; i < deck.length; i++) {
@@ -1873,7 +2161,7 @@ export async function exportProjectZip({
       // entity, so it stays out of writtenAssetIds. An image with
       // no canvas writes nothing (previously this threw and lost
       // the whole save).
-      const pngBlob = item.canvas ? await canvasToPngBlob(item.canvas) : null;
+      const pngBlob = await deckItemToPngBlob(item, lostImages);
       let fileName = `${baseName}.png`;
       let relPath = `assets/${fileName}`;
       let dupCounter = 2;
@@ -1892,9 +2180,9 @@ export async function exportProjectZip({
         id: item.id,
         name: item.name,
         file: relPath,
-        width: item.canvas?.width || STAGE_WIDTH,
-        height: item.canvas?.height || STAGE_HEIGHT,
-        ...(item.isText ? { isText: true, textStyle: item.textStyle } : {}),
+        width: item.canvas?.width || (item.isText ? TEXT_CARD_WIDTH : STAGE_WIDTH),
+        height: item.canvas?.height || (item.isText ? TEXT_CARD_HEIGHT : STAGE_HEIGHT),
+        ...(item.isText ? { isText: true, textStyle: normalizeTextStyleForSave(item.textStyle) } : {}),
       });
     }
   }
@@ -2004,6 +2292,8 @@ export async function exportProjectZip({
     audioFiles: audioFilesMeta,
     assetsManifest,
     groupNames,
+    effectSets,
+    fileNameBase,
     assetGroups,
     sceneGroups,
     stills,
@@ -2061,19 +2351,14 @@ export async function exportProjectZip({
     }
   );
 
-  const now = new Date();
-  const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
-    now.getDate()
-  ).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(
-    now.getMinutes()
-  ).padStart(2, '0')}`;
   const fileName =
-    fileNameOverride || (splitGroups ? `vermilion_modular_${stamp}.zip` : `vermilion_project_${stamp}.zip`);
+    fileNameOverride ||
+    projectSaveFileName(fileNameBase, formatSaveStamp(), 'zip', { modular: splitGroups });
   const url = URL.createObjectURL(zipBlob);
   const file = new File([zipBlob], fileName, { type: 'application/zip' });
 
   const missingAssetIds = (deck || []).map((d) => String(d.id)).filter((id) => !writtenAssetIds.has(id));
-  return { url, file, fileName, audioCompressionSummary, convertedAudioFile, writtenAssetIds: [...writtenAssetIds], missingAssetIds };
+  return { url, file, fileName, audioCompressionSummary, convertedAudioFile, writtenAssetIds: [...writtenAssetIds], missingAssetIds, lostImages };
 }
 
 // ---------------------------------------------------------------------------
@@ -2199,6 +2484,8 @@ export async function exportProjectRangeZip({
   exportConfig = { fps: EXPORT_FPS, bitrate: 6_000_000 },
   compressAudioToAac = true,
   groupNames = {},
+  effectSets = {},
+  fileNameBase = '', // v8.1.8: 保存ファイル名のベース（空なら従来名）
   assetGroups = [],
   sceneGroups = [],
   stills = [],
@@ -2269,6 +2556,8 @@ export async function exportProjectRangeZip({
     exportConfig,
     compressAudioToAac,
     groupNames: slicedGroupNames,
+    effectSets,
+    fileNameBase,
     assetGroups: slicedAssetGroups,
     sceneGroups: slicedSceneGroups,
     stills: slicedStills,
@@ -2334,7 +2623,7 @@ function deckAssetMeasureKey(item) {
   if (item.isVideo) return `v:${item.mediaBlob ? 'b' : ''}:${item.mediaBlob?.size ?? ''}:${item.entryRef?.rawSize ?? ''}`;
   if (item.isAudio) return `a:${item.mediaBlob?.size ?? ''}:${item.entryRef?.rawSize ?? ''}:${item.audioBuffer?.length ?? ''}`;
   const c = item.canvas;
-  if (!c) return 'i:none';
+  if (!c) return isTextCardItem(item) ? `t:${JSON.stringify(item.textStyle)}` : 'i:none'; // v8.1.12
   return `i:${c.width}x${c.height}:${c.__vsContentVersion || 0}`;
 }
 
@@ -2359,7 +2648,12 @@ function storeDeterminedDeckAssetBytes(item, bytes) {
 // redraw sits between the entry bytes and the canvas).
 function readEntryBytesHint(item) {
   const hint = item?.__vsEntryBytes;
-  if (!hint || !item.canvas) return undefined;
+  if (!hint) return undefined;
+  if (!item.canvas) {
+    return isTextCardItem(item) && hint.canvas === null
+      ? Math.max(0, Math.round(Number(hint.bytes) || 0))
+      : undefined;
+  }
   if (hint.canvas !== item.canvas) return undefined;
   if (hint.width !== item.canvas.width || hint.height !== item.canvas.height) return undefined;
   return Math.max(0, Math.round(Number(hint.bytes) || 0));
@@ -2381,7 +2675,7 @@ async function measureOneDeckAssetBytes(item) {
     }
     return 0;
   }
-  const blob = item.canvas ? await canvasToPngBlob(item.canvas) : null;
+  const blob = await deckItemToPngBlob(item);
   return blob?.size ?? 0;
 }
 
@@ -2621,6 +2915,8 @@ export async function exportProjectSplitZip({
   exportConfig = { fps: EXPORT_FPS, bitrate: 6_000_000 },
   compressAudioToAac = true,
   groupNames = {},
+  effectSets = {},
+  fileNameBase = '', // v8.1.8: 各パートの project.json にも残す保存名ベース
   assetGroups = [],
   sceneGroups = [],
   stills = [],
@@ -2680,6 +2976,8 @@ export async function exportProjectSplitZip({
       exportConfig,
       compressAudioToAac,
       groupNames,
+      effectSets,
+      fileNameBase,
       assetGroups,
       sceneGroups,
       stills,
@@ -2807,6 +3105,7 @@ export async function exportDiffPackZip({
   audioData = null,
   assetIds = [],
   planClips = [],
+  effectSets = null,
   baseName = 'project',
   catalog = null,
   onProgress,
@@ -2823,11 +3122,13 @@ export async function exportDiffPackZip({
   const zip = new JSZip();
   const assetsFolder = zip.folder('assets');
   const writtenAssetIds = new Set();
+  const lostImages = []; // v8.1.12: 絵の中身が失われていて直せなかった素材の名前
   const manifest = await packDeckItemsIntoZip(assetsFolder, items, {
     onProgress,
     progressStart: 0.08,
     progressSpan: 0.6,
     writtenAssetIds,
+    lostImages,
   });
   const fullDeckMap = {};
   (deck || []).forEach((item) => {
@@ -2839,6 +3140,7 @@ export async function exportDiffPackZip({
     aiComment: `AIリクエストによる差分パック（素材${items.length}点${serialized.length > 0 ? `・使用クリップ${serialized.length}件` : ''}）`,
     audio: { name: audioData?.name || '', duration: round4(audioData?.duration || 0) },
     assets: manifest,
+    ...(effectSets && Object.keys(normalizeEffectSets(effectSets)).length > 0 ? { effectSets: normalizeEffectSets(effectSets) } : {}),
     ...(serialized.length > 0 ? { addClips: serialized } : {}),
   };
   zip.file('patch.json', JSON.stringify(patch, null, 2));
@@ -2855,7 +3157,7 @@ export async function exportDiffPackZip({
   const url = URL.createObjectURL(zipBlob);
   const file = new File([zipBlob], fileName, { type: 'application/zip' });
   const missingAssetIds = items.map((d) => String(d.id)).filter((id) => !writtenAssetIds.has(id));
-  return { url, file, fileName, count: items.length, clipCount: serialized.length, writtenAssetIds: [...writtenAssetIds], missingAssetIds };
+  return { url, file, fileName, count: items.length, clipCount: serialized.length, writtenAssetIds: [...writtenAssetIds], missingAssetIds, lostImages };
 }
 
 function normalizeRestoredClip(raw, idx, { assetById, assetByName, maxDur, warnings }) {
@@ -2865,10 +3167,23 @@ function normalizeRestoredClip(raw, idx, { assetById, assetByName, maxDur, warni
   if (!resolvedAsset && raw.assetName) {
     resolvedAsset = assetByName.get(String(raw.assetName).trim().toLowerCase()) || null;
   }
-  const clipTextStyle = raw.textStyle || resolvedAsset?.textStyle || null;
+  let clipTextStyle = raw.textStyle || resolvedAsset?.textStyle || null;
   const clipShapeStyle = !clipTextStyle ? normalizeShapeStyle(raw.shapeStyle || resolvedAsset?.shapeStyle || null) : null;
   // v8.0.1: frameStyle は画像・動画・MIDIステージのクリップだけ（警告は clipWarnLabel 確定後にまとめて出す）
   const clipFrameStyle = !clipTextStyle && !clipShapeStyle ? normalizeFrameStyle(raw.frameStyle) : null;
+  // v8.1.3: すりガラス（背景ぼかし）は全クリップ種別に付けられる（px<=0 は未使用として落ちる）
+  const clipBackdropBlur = normalizeBackdropBlur(raw.backdropBlur);
+  // v8.1.6: posterizeFps（コマ落とし）と beatMod（拍連動）
+  const clipPosterizeFps = normalizePosterizeFps(raw.posterizeFps);
+  const clipBeatMod = normalizeBeatMod(raw.beatMod);
+  const clipEffectSet = normalizeEffectSetName(
+    raw.effectSet || raw.textStyle?.effectSet || resolvedAsset?.textStyle?.effectSet
+  );
+  // v8.1.6: textStyle のハードシャドウは、指定がある場合だけ正規化して残す
+  // （両オフセット 0 なら項目ごと落とし、未使用プロジェクトの保存バイトを変えない）
+  if (clipTextStyle) {
+    clipTextStyle = normalizeTextStyleForSave(clipTextStyle, Boolean(clipEffectSet));
+  }
 
   const isRig = Boolean(raw.isRig);
   if (!isRig && !resolvedAsset && !clipTextStyle && !clipShapeStyle) {
@@ -2988,6 +3303,9 @@ function normalizeRestoredClip(raw, idx, { assetById, assetByName, maxDur, warni
       }
     }
   }
+  if (raw.dye && !normalizeDye(raw.dye)) {
+    warnings.push(`クリップ${clipWarnLabel} の dye（染める色）は使える色が無いため無視しました`);
+  }
   const normalizedKfs = rawKfs
     .filter((k) => k && typeof k === 'object')
     .map((k, kIdx) => ({
@@ -3047,6 +3365,8 @@ function normalizeRestoredClip(raw, idx, { assetById, assetByName, maxDur, warni
       : {}),
     ...(raw.parentId ? { parentId: String(raw.parentId) } : {}),
     ...(Array.isArray(raw.assetSwaps) && raw.assetSwaps.length > 0 ? { assetSwaps: normalizeAssetSwaps(raw.assetSwaps) } : {}),
+    ...(raw.swapMorph && typeof raw.swapMorph === 'object' ? { swapMorph: normalizeSwapMorph(raw.swapMorph) } : {}), // v8.1.13
+    ...(normalizeDye(raw.dye) ? { dye: normalizeDye(raw.dye) } : {}), // v8.2.0
     ...(raw.autoBlink && typeof raw.autoBlink === 'object' ? { autoBlink: normalizeAutoBlink(raw.autoBlink) } : {}),
     ...(raw.autoLipSync && typeof raw.autoLipSync === 'object' ? { autoLipSync: normalizeAutoLipSync(raw.autoLipSync) } : {}),
     ...(raw.springFollow && typeof raw.springFollow === 'object' ? { springFollow: normalizeSpringFollow(raw.springFollow) } : {}),
@@ -3095,6 +3415,22 @@ function normalizeRestoredClip(raw, idx, { assetById, assetByName, maxDur, warni
           frameStyle: { ...clipFrameStyle },
         }
       : {}),
+    ...(clipBackdropBlur
+      ? {
+          backdropBlur: { ...clipBackdropBlur },
+        }
+      : {}),
+    ...(clipPosterizeFps
+      ? {
+          posterizeFps: clipPosterizeFps,
+        }
+      : {}),
+    ...(clipBeatMod
+      ? {
+          beatMod: { ...clipBeatMod },
+        }
+      : {}),
+    ...(clipEffectSet ? { effectSet: clipEffectSet } : {}),
     x: baseX,
     y: baseY,
     scale: baseScale,
@@ -3120,6 +3456,8 @@ function normalizeRestoredClip(raw, idx, { assetById, assetByName, maxDur, warni
       waveFreq: Math.max(1, Math.min(30, Number(flt.waveFreq ?? 8) || 8)),
       silhouetteColor: /^#[0-9a-fA-F]{6}$/.test(String(flt.silhouetteColor || '')) ? String(flt.silhouetteColor).toLowerCase() : '#000000',
       silhouetteStrength: Math.max(0, Math.min(100, Number(flt.silhouetteStrength ?? 0) || 0)),
+      // v8.1.3: 新フィルターは既定値でない項目だけ（バイト同一の担保）
+      ...pickPixelFilters(flt),
     },
     audioReactive: {
       zoom: Number(react.zoom ?? 0),
@@ -3896,6 +4234,11 @@ export async function importProjectZip(zipFile, { onProgress, preloadedZip = nul
       clips: clipsEarly,
       ...deriveProjectScalars(),
       groupNames: groupNamesEarly,
+      effectSets: normalizeEffectSets(readEffectSetsField(project), warningsEarly),
+      // v8.1.8: project.json の fileNameBase が正。無ければ開いた
+      // ファイル名から種をまく（vermilion_project_ 形式は種なし）。
+      fileNameBase:
+        sanitizeFileNameBase(project.fileNameBase) || seedFileNameBaseFromFileName(zipFile?.name),
       assetGroups: normalizeAssetGroups(project.assetGroups),
       sceneGroups: normalizeSceneGroups(project.sceneGroups),
       stills: normalizeStills(project.stills),
@@ -3929,15 +4272,7 @@ export async function importProjectZip(zipFile, { onProgress, preloadedZip = nul
         assetId;
       let item = null;
       if (meta.textStyle) {
-        const canvas = renderTextThumbnailCanvas(meta.textStyle);
-        item = {
-          id: assetId,
-          name: assetName,
-          isText: true,
-          textStyle: meta.textStyle,
-          canvas,
-          thumbUrl: canvas.toDataURL('image/png'),
-        };
+        item = createTextDeckItem({ id: assetId, name: assetName, textStyle: meta.textStyle });
       } else if (meta.file) {
         const leaf = String(meta.file).split('/').pop() || '';
         const isVidMeta = meta.mediaType === 'video' || meta.isVideo || /\.(mp4|webm|mov|m4v)$/i.test(leaf);
@@ -4155,15 +4490,7 @@ export async function importProjectZip(zipFile, { onProgress, preloadedZip = nul
         return deckItem;
       }
     } else if (meta.textStyle) {
-      const canvas = renderTextThumbnailCanvas(meta.textStyle);
-      return {
-        id: assetId,
-        name: assetName,
-        isText: true,
-        textStyle: meta.textStyle,
-        canvas,
-        thumbUrl: canvas.toDataURL('image/png'),
-      };
+      return createTextDeckItem({ id: assetId, name: assetName, textStyle: meta.textStyle });
     }
   }
 
@@ -4579,6 +4906,12 @@ export async function importProjectZip(zipFile, { onProgress, preloadedZip = nul
     }
   }
 
+  collectEffectSetWarnings(
+    restoredClips,
+    restoredDeck,
+    normalizeEffectSets(readEffectSetsField(project)),
+    warnings
+  );
   await report(1, '読み込み完了', `素材${restoredDeck.length}点 / クリップ${restoredClips.length}個`, '[読込] 完了');
 
   return {
@@ -4595,6 +4928,11 @@ export async function importProjectZip(zipFile, { onProgress, preloadedZip = nul
     stageSize,
     exportConfig,
     groupNames: restoredGroupNames,
+    effectSets: normalizeEffectSets(readEffectSetsField(project), warnings),
+    // v8.1.8: project.json の fileNameBase が正。無ければ開いた
+    // ファイル名から種をまく（vermilion_project_ 形式は種なし）。
+    fileNameBase:
+      sanitizeFileNameBase(project.fileNameBase) || seedFileNameBaseFromFileName(zipFile?.name),
     assetGroups: normalizeAssetGroups(project.assetGroups),
     sceneGroups: normalizeSceneGroups(project.sceneGroups),
     stills: normalizeStills(project.stills),
@@ -4839,6 +5177,28 @@ function applyPartialClipPatch(clip, patch, maxDur, assetById = null, warnings =
   if (Array.isArray(patch.assetSwaps)) {
     next.assetSwaps = normalizeAssetSwaps(patch.assetSwaps);
   }
+  // v8.1.13: 切り替えを変形でつなぐ。キー単位のマージ、null で除去
+  if (patch.swapMorph === null) {
+    delete next.swapMorph;
+  } else if (patch.swapMorph && typeof patch.swapMorph === 'object' && !Array.isArray(patch.swapMorph)) {
+    next.swapMorph = normalizeSwapMorph({ ...(next.swapMorph || {}), ...patch.swapMorph });
+  } else if (patch.swapMorph !== undefined) {
+    warnings?.push(`クリップ "${next.id}" の swapMorph は { "enabled": true, "duration": 秒 } の形で書いてください（適用されませんでした）`);
+  }
+  // v8.2.0: パーツを好きな色に染める。enabled は単独で変えられ、colors は配列の全置換、null で除去
+  if (patch.dye === null) {
+    delete next.dye;
+  } else if (patch.dye !== undefined) {
+    const merged = patch.dye && typeof patch.dye === 'object' && !Array.isArray(patch.dye) ? normalizeDye({ ...(next.dye || {}), ...patch.dye }) : null;
+    if (merged) next.dye = merged;
+    else warnings?.push(`クリップ "${next.id}" の dye は { "colors": [{ "from": "#元の色", "to": "#染める色" }] } の形で書いてください（適用されませんでした）`);
+    if (merged && Array.isArray(patch.dye.colors) && merged.colors.length < patch.dye.colors.length) {
+      warnings?.push(`クリップ "${next.id}" の dye.colors のうち、色の書き方が違うもの、または${DYE_MAX_COLORS}件を超えた分は使われません`);
+    }
+    if (merged && (next.textStyle || next.shapeStyle)) {
+      warnings?.push(`クリップ "${next.id}" の dye は画像のクリップだけで効きます（文字・図形・動画には効きません）`);
+    }
+  }
   if (patch.autoBlink && typeof patch.autoBlink === 'object') {
     next.autoBlink = normalizeAutoBlink({ ...(next.autoBlink || {}), ...patch.autoBlink });
   }
@@ -4960,8 +5320,26 @@ function applyPartialClipPatch(clip, patch, maxDur, assetById = null, warnings =
   if (patchComment) {
     next.aiComment = patchComment;
   }
+  if (patch.effectSet !== undefined) {
+    const name = normalizeEffectSetName(patch.effectSet);
+    if (name) next.effectSet = name;
+    else delete next.effectSet;
+  }
   if (patch.textStyle && typeof patch.textStyle === 'object') {
-    next.textStyle = { ...(next.textStyle || {}), ...patch.textStyle };
+    if (patch.textStyle.effectSet !== undefined) {
+      const name = normalizeEffectSetName(patch.textStyle.effectSet);
+      if (name) next.effectSet = name;
+      else delete next.effectSet;
+    }
+    next.textStyle = normalizeTextStyleForSave(
+      { ...(next.textStyle || {}), ...patch.textStyle },
+      Boolean(normalizeEffectSetName(next.effectSet))
+    );
+  } else if (patch.effectSet !== undefined && next.textStyle) {
+    next.textStyle = normalizeTextStyleForSave(
+      next.textStyle,
+      Boolean(normalizeEffectSetName(next.effectSet))
+    );
   }
   if (patch.shapeStyle && typeof patch.shapeStyle === 'object') {
     next.shapeStyle = normalizeShapeStyle({ ...(next.shapeStyle || {}), ...patch.shapeStyle });
@@ -4980,6 +5358,33 @@ function applyPartialClipPatch(clip, patch, maxDur, assetById = null, warnings =
       if (frameStyleHasEffect(mergedFrame)) next.frameStyle = mergedFrame;
       else delete next.frameStyle;
     }
+  }
+  // v8.1.3: backdropBlur（すりガラス）もキー単位マージ、`backdropBlur: null` で除去。
+  // px が 0 に戻った場合も項目ごと落とす（保存バイトを v8.1.2 と一致させるため）
+  if (patch.backdropBlur === null) {
+    delete next.backdropBlur;
+  } else if (patch.backdropBlur && typeof patch.backdropBlur === 'object') {
+    const mergedBackdrop = normalizeBackdropBlur({ ...(next.backdropBlur || {}), ...patch.backdropBlur });
+    if (mergedBackdrop) next.backdropBlur = mergedBackdrop;
+    else delete next.backdropBlur;
+  }
+  // v8.1.6: posterizeFps は数値で上書き、`posterizeFps: null` で除去
+  if (patch.posterizeFps === null) {
+    delete next.posterizeFps;
+  } else if (patch.posterizeFps !== undefined) {
+    const pf = normalizePosterizeFps(patch.posterizeFps);
+    if (pf) next.posterizeFps = pf;
+    else if (warnings) {
+      warnings.push(`クリップ "${next.id}" の posterizeFps "${String(patch.posterizeFps)}" は不正なため適用されませんでした`);
+    }
+  }
+  // v8.1.6: beatMod もキー単位マージ、`beatMod: null` で除去
+  if (patch.beatMod === null) {
+    delete next.beatMod;
+  } else if (patch.beatMod && typeof patch.beatMod === 'object') {
+    const mergedBeat = normalizeBeatMod({ ...(next.beatMod || {}), ...patch.beatMod });
+    if (mergedBeat) next.beatMod = mergedBeat;
+    else delete next.beatMod;
   }
   if (typeof patch.text === 'string' && next.textStyle) {
     next.textStyle = { ...next.textStyle, text: patch.text };
@@ -5165,6 +5570,8 @@ export function applyProjectOrPatchJson(rawText, currentState) {
     bgConfig = { c1: '#09090b', c2: '#09090b' },
     exportConfig = { fps: EXPORT_FPS, bitrate: 6_000_000 },
     groupNames = {},
+    effectSets = {},
+    fileNameBase = '', // v8.1.8: 現在の保存ファイル名ベース
     assetGroups = [],
     sceneGroups = [],
     stills = [],
@@ -5172,6 +5579,12 @@ export function applyProjectOrPatchJson(rawText, currentState) {
     referenceFiles = null,
     stageSize = null,
   } = currentState || {};
+  // v8.1.8: fileNameBase はパッチ／フルJSONに書かれていればそれが正
+  // （null・空文字で除去）。書かれていなければ現在の値を保つ。
+  const resolveFileNameBase = (parsed) =>
+    parsed && Object.prototype.hasOwnProperty.call(parsed, 'fileNameBase')
+      ? sanitizeFileNameBase(parsed.fileNameBase)
+      : sanitizeFileNameBase(fileNameBase);
   // v8.1.0: 現在のステージサイズ (呼び出し側が渡さなければモジュール状態)。
   const currentStageSize = normalizeStageSize(stageSize) || getStageSize();
 
@@ -5228,6 +5641,12 @@ export function applyProjectOrPatchJson(rawText, currentState) {
     const nextClips = [...keptOtherClips, ...normalizedGroupClips];
 
     pushTextOnlyStateWarning(warnings, normalizedGroupExportReq, exportConfig);
+    collectEffectSetWarnings(
+      nextClips,
+      deck,
+      mergeEffectSetsPatch(effectSets, readEffectSetsField(parsed), null),
+      warnings
+    );
 
     return {
       mode: 'group-patch',
@@ -5242,6 +5661,8 @@ export function applyProjectOrPatchJson(rawText, currentState) {
       bgConfig,
       exportConfig,
       groupNames: nextGroupNames,
+      effectSets: mergeEffectSetsPatch(effectSets, readEffectSetsField(parsed), warnings),
+      fileNameBase: resolveFileNameBase(parsed),
       exportRequest: normalizedGroupExportReq,
       aiGuide: normalizeAiGuide(parsed.aiGuide),
       stats: {
@@ -5260,7 +5681,7 @@ export function applyProjectOrPatchJson(rawText, currentState) {
   const isPatchFormat =
     parsed.format === 'vermilion-studio-patch' ||
     (!Array.isArray(parsed.assets) &&
-      (parsed.groups || parsed.groupNames || parsed.assetGroups || parsed.sceneGroups || parsed.stills || parsed.references || parsed.addClips || parsed.deleteClipIds || Array.isArray(parsed.clips) || Array.isArray(parsed.vocalSections) || Array.isArray(parsed.vocalReview)));
+      (parsed.groups || parsed.groupNames || parsed.effectSets || parsed.textEffectSets || parsed.fileNameBase !== undefined || parsed.assetGroups || parsed.sceneGroups || parsed.stills || parsed.references || parsed.addClips || parsed.deleteClipIds || Array.isArray(parsed.clips) || Array.isArray(parsed.vocalSections) || Array.isArray(parsed.vocalReview)));
 
   // --- MODE A: LIGHTWEIGHT DIFF PATCH JSON ---
   if (isPatchFormat) {
@@ -5432,6 +5853,7 @@ export function applyProjectOrPatchJson(rawText, currentState) {
       !parsed.tracks &&
       !parsed.stage &&
       !parsed.groupNames &&
+      parsed.fileNameBase === undefined &&
       !parsed.assetGroups &&
       !parsed.sceneGroups &&
       !parsed.stills &&
@@ -5538,6 +5960,8 @@ export function applyProjectOrPatchJson(rawText, currentState) {
     }
 
     pushTextOnlyStateWarning(warnings, normalizedExportReq, exportConfig);
+    const nextEffectSets = mergeEffectSetsPatch(effectSets, readEffectSetsField(parsed), warnings);
+    collectEffectSetWarnings(nextClips, deck, nextEffectSets, warnings);
 
     return {
       mode: 'patch',
@@ -5558,6 +5982,8 @@ export function applyProjectOrPatchJson(rawText, currentState) {
         ...(groupNames || {}),
         ...(parsed.groupNames && typeof parsed.groupNames === 'object' ? parsed.groupNames : {}),
       },
+      effectSets: nextEffectSets,
+      fileNameBase: resolveFileNameBase(parsed),
       assetGroups: Array.isArray(parsed.assetGroups)
         ? normalizeAssetGroups(parsed.assetGroups)
         : normalizeAssetGroups(assetGroups),
@@ -5633,15 +6059,7 @@ export function applyProjectOrPatchJson(rawText, currentState) {
   for (const meta of jsonAssets) {
     if (!meta || nextDeckById.has(meta.id)) continue;
     if (meta.textStyle) {
-      const canvas = renderTextThumbnailCanvas(meta.textStyle);
-      const item = {
-        id: meta.id,
-        name: meta.name || meta.id,
-        isText: true,
-        textStyle: meta.textStyle,
-        canvas,
-        thumbUrl: canvas.toDataURL('image/png'),
-      };
+      const item = createTextDeckItem({ id: meta.id, name: meta.name || meta.id, textStyle: meta.textStyle });
       nextDeck.push(item);
       nextDeckById.set(item.id, item);
     }
@@ -5722,6 +6140,8 @@ export function applyProjectOrPatchJson(rawText, currentState) {
   };
 
   pushTextOnlyStateWarning(warnings, null, exportConfig);
+  const fullEffectSets = normalizeEffectSets(readEffectSetsField(parsed), warnings);
+  collectEffectSetWarnings(restoredClips, nextDeck, fullEffectSets, warnings);
 
   return {
     mode: 'full',
@@ -5740,6 +6160,8 @@ export function applyProjectOrPatchJson(rawText, currentState) {
       ...(groupNames || {}),
       ...(parsed.groupNames && typeof parsed.groupNames === 'object' ? parsed.groupNames : {}),
     },
+    effectSets: fullEffectSets,
+    fileNameBase: resolveFileNameBase(parsed),
     assetGroups: Array.isArray(parsed.assetGroups)
       ? normalizeAssetGroups(parsed.assetGroups)
       : normalizeAssetGroups(assetGroups),
@@ -5832,7 +6254,7 @@ export async function inspectZipPackageType(zipFile) {
   return 'unknown';
 }
 
-async function packDeckItemsIntoZip(zipFolder, items, { onProgress, progressStart = 0.1, progressSpan = 0.7, writtenAssetIds = null } = {}) {
+async function packDeckItemsIntoZip(zipFolder, items, { onProgress, progressStart = 0.1, progressSpan = 0.7, writtenAssetIds = null, lostImages = null } = {}) {
   // v7.0.23 (audit F3): when the caller passes a Set, it collects
   // the IDs whose entity really landed in the ZIP (see
   // exportProjectZip) so catalogs can be reconciled with reality.
@@ -5930,7 +6352,7 @@ async function packDeckItemsIntoZip(zipFolder, items, { onProgress, progressStar
       // can be written, which is not the video entity. Broken
       // image (no canvas): nothing is written instead of throwing
       // away the whole pack (v7.0.23, audit F3/F4).
-      const pngBlob = item.canvas ? await canvasToPngBlob(item.canvas) : null;
+      const pngBlob = await deckItemToPngBlob(item, lostImages);
       let fileName = `${baseName}.png`;
       let relPath = `assets/${fileName}`;
       let dup = 2;
@@ -5948,9 +6370,9 @@ async function packDeckItemsIntoZip(zipFolder, items, { onProgress, progressStar
         id: item.id,
         name: item.name,
         file: relPath,
-        width: item.canvas?.width || STAGE_WIDTH,
-        height: item.canvas?.height || 960,
-        ...(item.isText ? { isText: true, textStyle: item.textStyle } : {}),
+        width: item.canvas?.width || (item.isText ? TEXT_CARD_WIDTH : STAGE_WIDTH),
+        height: item.canvas?.height || TEXT_CARD_HEIGHT,
+        ...(item.isText ? { isText: true, textStyle: normalizeTextStyleForSave(item.textStyle) } : {}),
       });
     }
   }
@@ -5970,11 +6392,13 @@ export async function exportAssetPackZip({ deck = [], selectedAssetIds = null, p
   const zip = new JSZip();
   const assetsFolder = zip.folder('assets');
   const writtenAssetIds = new Set();
+  const lostImages = []; // v8.1.12: 絵の中身が失われていて直せなかった素材の名前
   const manifest = await packDeckItemsIntoZip(assetsFolder, items, {
     onProgress,
     progressStart: 0.08,
     progressSpan: 0.72,
     writtenAssetIds,
+    lostImages,
   });
 
   const normGroups = normalizeAssetGroups(assetGroups);
@@ -6008,7 +6432,7 @@ export async function exportAssetPackZip({ deck = [], selectedAssetIds = null, p
   const url = URL.createObjectURL(zipBlob);
   const file = new File([zipBlob], fileName, { type: 'application/zip' });
   const missingAssetIds = items.map((d) => String(d.id)).filter((id) => !writtenAssetIds.has(id));
-  return { url, file, fileName, count: items.length, writtenAssetIds: [...writtenAssetIds], missingAssetIds };
+  return { url, file, fileName, count: items.length, writtenAssetIds: [...writtenAssetIds], missingAssetIds, lostImages };
 }
 
 /**
@@ -6062,15 +6486,7 @@ export async function importAssetPackZip(zipFile, currentDeck = [], { replaceOnl
           incomingItems.push(deckItem);
         }
       } else if (meta.textStyle) {
-        const canvas = renderTextThumbnailCanvas(meta.textStyle);
-        incomingItems.push({
-          id: assetId,
-          name: assetName,
-          isText: true,
-          textStyle: meta.textStyle,
-          canvas,
-          thumbUrl: canvas.toDataURL('image/png'),
-        });
+        incomingItems.push(createTextDeckItem({ id: assetId, name: assetName, textStyle: meta.textStyle }));
       }
     }
   } else {
@@ -6215,6 +6631,8 @@ function buildDynamicGroupPatchAiGuide({
   let hasGlitch = false;
   let hasWaveDistort = false;
   let hasSilhouette = false;
+  let hasPixelFilters = false;
+  let hasBackdropBlur = false;
 
   let hasColorKeys = false;
   let hasMask = false;
@@ -6235,6 +6653,20 @@ function buildDynamicGroupPatchAiGuide({
     if ((f.glitch ?? 0) > 0.1) hasGlitch = true;
     if ((f.waveDistort ?? 0) > 0.1) hasWaveDistort = true;
     if ((f.silhouetteStrength ?? 0) > 0.1) hasSilhouette = true;
+    // v8.1.3: ピクセル処理フィルター群
+    if (
+      (f.grayscale ?? 0) > 0.1 ||
+      (f.sepia ?? 0) > 0.1 ||
+      (f.invert ?? 0) > 0.1 ||
+      Math.abs(f.temperature ?? 0) > 0.5 ||
+      (f.vignette ?? 0) > 0.1 ||
+      (f.pixelate ?? 0) > 0.1 ||
+      (f.glow ?? 0) > 0.1 ||
+      (f.posterize ?? 0) >= 2 ||
+      (f.grain ?? 0) > 0.1
+    ) {
+      hasPixelFilters = true;
+    }
   };
 
   for (const c of clips) {
@@ -6274,6 +6706,7 @@ function buildDynamicGroupPatchAiGuide({
     }
 
     inspectFilterObj(c.filters);
+    if (backdropBlurHasEffect(normalizeBackdropBlur(c.backdropBlur))) hasBackdropBlur = true;
 
     if (Array.isArray(c.colorKeys) && c.colorKeys.length > 0) hasColorKeys = true;
     if (c.mask && c.mask.shape && c.mask.shape !== 'none') hasMask = true;
@@ -6422,6 +6855,39 @@ function buildDynamicGroupPatchAiGuide({
   lines.push(`- 描画順は「影 → 本体（borderRadius で角丸クリップ）→ 枠線」。パッチではキー単位マージ、\`frameStyle: null\` で除去。全項目が既定のクリップでは保存時に項目ごと落ちます。テキスト・図形クリップには使えません（警告して無視）。`);
   lines.push('');
 
+  // v8.1.3: すりガラスも常時掲載する（パネルへの後付けが主用途のため）
+  lines.push(`### すりガラス (背景ぼかし, \`backdropBlur\`)`);
+  lines.push(`- 全クリップ種別に付けられる任意項目: \`{ "px": 0〜40, "tint": 0〜100 }\`。その時点で描かれている下層を px だけぼかし、クリップ形状（frameStyle の角丸に追従）で切り取って戻し、乳白ティント（tint%）を重ねてから本体を描きます。`);
+  lines.push(`- パッチではキー単位マージ、\`backdropBlur: null\` で除去。\`px\` が 0 のクリップでは保存時に項目ごと落ちます。`);
+  lines.push('');
+
+  // v8.2.0: 色を染める。色違いの後付けが主用途のため常時掲載する
+  lines.push(`### この色に染める (\`dye\`)`);
+  lines.push(`- **この色に染める (\`dye\`, v8.2.0)**: 画像クリップに \`"dye": { "enabled": true, "colors": [{ "from": "#3a63b4", "to": "#c8324a" }] }\` を付けると、元の絵の \`from\` に近い色（その影・つやを含む）だけが \`to\` の色になります。明るさの差（陰影・つや・線）は残ります。白・灰・黒の布も、明るい色・暗い色・無彩色へ染められます。同じ素材を使うクリップごとに別の色を指定できます。`);
+  lines.push(`  - \`from\`: 元の絵の布の**明るい地の色**（影の色ではなく）を実際の画素から取って書きます。\`to\`: 染める色。\`"keep"\` と書くと、その色は染めずに残します（近い色を取り合うときの目印）。\`range\`: 0〜100（既定 50。似た色をどこまで含めるか。100 で絵の全体）。\`strength\`: 0〜100（既定 100）。\`colors\` は最大6件。`);
+  lines.push(`  - 1つの布で色みが大きく変わる所（裾のぼかし等）が染め残ったら、その色を \`from\` にした行を同じ \`to\` で足します（明るさの基準は最初の行に揃います）。生成りの布と肌のように元の色がほとんど同じ物は見分けられないので、別パーツに分けてください。`);
+  lines.push(`  - \`assetSwaps\` の絵すべてに同じ設定が掛かります。\`colorKeys\`（指定色の透明化）は元の絵の色で判定してから染めます。\`filters\`・\`mask\`・\`swapMorph\` はその後に掛かります。キーフレームでの変化はありません。動画・文字・図形・MIDI には効きません。`);
+  lines.push(`  - パッチ: \`enabled\` は単独で変えられます。\`colors\` は**配列の全置換**。\`"dye": null\` で除去。`);
+  lines.push('');
+
+  // v8.1.6: コマ落とし・拍連動・幾何学ワイプも常時掲載する
+  lines.push(`### コマ落とし (\`posterizeFps\`)・拍連動 (\`beatMod\`)・幾何学ワイプ`);
+  lines.push(`- \`posterizeFps\`: クリップの任意項目（数値 1〜60、例: 8 / 12 / 15 / 24）。KF補間と \`transitionIn\` の進行を \`floor(t × fps) / fps\` で評価し、コマ落としの動きにします。パッチでは数値で上書き、\`posterizeFps: null\` で除去。未設定のクリップでは保存時に項目ごと落ちます。`);
+  lines.push(`- \`beatMod\`: クリップの任意項目 \`{ "type": "bounce" | "pulse" | "spin", "amount": 数値, "perBeat": 1〜16（省略時1） }\`。プロジェクトの bpm / beatOffset の拍グリッドに同期します（bounce: amount は px 0〜400・省略時24、pulse: % 0〜200・省略時20、spin: 度/拍 -720〜720・省略時90）。パッチではキー単位マージ、\`beatMod: null\` で除去。`);
+  lines.push(`- 幾何学ワイプ: \`transitionIn\` に \`"wipeDiagonal"\`（斜めワイプ）/ \`"irisCircle"\`（円形アイリス）/ \`"wipeDots"\`（ドットワイプ）が使えます（進行は \`transitionDuration\` とイージングに従います）。`);
+  lines.push('');
+
+  // v8.1.7: エフェクトセットも常時掲載する
+  lines.push(`### エフェクトセット (クリップ直下 \`effectSet\`)`);
+  lines.push(`- クリップ直下 \`effectSet: "名前"\` で順序付きエフェクト列を適用します（テキスト・画像・動画共通）。組み込み: パチンコフォント化 / 太フチ字幕 / 網点レトロ / ステッカー化 / ゼリー化。プロジェクト定義はトップレベル \`effectSets: { 名前: [{type, ...}] }\`（同名はプロジェクト定義が優先）。型は letterSpacing / weightBoost（テキスト）、dilate / halftone / outline / outline2 / shadow、grayscale 等の既存フィルター（画像・動画）、jellyWobble / wave（変形）。画像・動画では列の順に適用され、未知の名前は警告してセットなし、合わない型は警告して飛ばされます。`);
+  lines.push(`- レシピ: パチンコフォント化 = [letterSpacing -4, weightBoost 60, halftone 7, outline 32 黒, outline2 8 白, shadow 10/12 黒]。ステッカー化 = [outline 16 白, outline2 5, shadow 10/12]。ゼリー化 = [jellyWobble 14/1.6, wave 5/90/1.2, outline 10 白, outline2 4, shadow 8/10]。パッチではクリップの effectSet は文字列上書き・null 除去、effectSets は名前単位上書き・null 削除。利用者は上部メニューの「エフェクト制作」画面でも同じセットを手で作って登録できます（v8.1.9）。`);
+  lines.push('');
+
+  // v8.1.8: 保存ファイル名のベースも常時掲載する
+  lines.push(`### 保存ファイル名のベース (\`fileNameBase\`)`);
+  lines.push(`- トップレベルの任意文字列 \`fileNameBase: "neko-jelly"\`。書くと保存名が \`{ベース}_{YYYYMMDD_HHMM}.zip\` / \`.json\`（AI共有用の分割パートは \`{ベース}_part{n}of{N}_{開始秒}-{終了秒}s.zip\`）になり、未設定なら従来の \`vermilion_project_{日時}\` 形式で項目自体も保存されません。使えない文字は除去／空白は \`_\` 化、64文字上限、日本語可。パッチでは文字列上書き・\`null\` で除去。新規プロジェクトでは内容が分かる名前を最初から入れてください。`);
+  lines.push('');
+
   if (hasText) {
     lines.push(`### テキスト／テロップ (\`textStyle\`, \`textAnim\`)`);
     lines.push(`- \`textStyle.text\`: 表示文字列（\`\\n\` で改行）。\`fontSize\`(24〜220px)、\`color\` / \`accentColor\`（#rrggbb）、\`font\`（\`"sans" | "serif" | "rounded" | "mono"\`）。`);
@@ -6445,11 +6911,13 @@ function buildDynamicGroupPatchAiGuide({
       lines.push(`- \`maxWidth\`(px): 横書き時の自動折り返し最大幅。`);
     }
     if (hasTextStrokeOrFill) {
-      lines.push(`- \`strokeWidth\`(px) / \`fillOpacity\`(0〜1): 文字の枠線太さと塗りの不透明度。`);
+      lines.push(`- \`strokeWidth\`(0〜48px、0でスタイル標準) / \`fillOpacity\`(0〜1): 文字の枠線太さと塗りの不透明度。`);
     }
     if (usedTextAnims.size > 0) {
       lines.push(`- \`textAnim\` / \`animSpeed\`: 文字アニメ（今回使用: ${Array.from(usedTextAnims).map((a) => `\`"${a}"\``).join(', ')} / 他候補: \`"none" | "typewriter" | "popChars" | "wave" | "bounce" | "blink" | "karaoke" | "trackingIn" | "charScatter" | "charJitter" | "charDelay"\`）。`);
     }
+    lines.push(`- \`shadowOffsetX\` / \`shadowOffsetY\`(-256〜256px) + \`shadowColor\`(#rrggbb / rgba()、省略時 rgba(0,0,0,0.55)): テキストのハードシャドウ（ぼかしなしのオフセット影、v8.1.6）。両オフセットが 0 のときは保存時に項目ごと落ちます。`);
+    lines.push(`- \`effectSet\`（クリップ直下の名前参照）+ トップレベル \`effectSets\`: 名前付きエフェクトセット（v8.1.7）。組み込み パチンコフォント化 / ステッカー化 / ゼリー化ほか。型・順序・警告の扱いは上のエフェクトセット節参照。`);
     lines.push('');
   }
 
@@ -6473,10 +6941,13 @@ function buildDynamicGroupPatchAiGuide({
     lines.push('');
   }
 
-  if (hasBasicColorFilter || hasRgbSplit || hasGlitch || hasWaveDistort || hasSilhouette) {
+  if (hasBasicColorFilter || hasRgbSplit || hasGlitch || hasWaveDistort || hasSilhouette || hasPixelFilters) {
     lines.push(`### フィルター・特殊効果 (\`filters\`)`);
     if (hasBasicColorFilter) {
       lines.push(`- 色調: \`brightness\`(標準100%), \`contrast\`(100%), \`saturate\`(100%), \`hue\`(色相回転 -180〜180°), \`blur\`(ぼかし 0〜20px)。`);
+    }
+    if (hasPixelFilters) {
+      lines.push(`- ピクセル処理フィルター (v8.1.3): \`grayscale\`(0〜100%), \`sepia\`(0〜100%), \`invert\`(0〜100%), \`temperature\`(色温度 -100〜+100), \`vignette\`(周辺減光 0〜100%), \`pixelate\`(モザイク 0〜40px), \`glow\`(発光 0〜100%), \`posterize\`(階調数 2〜16、0で無効), \`grain\`(フィルムグレイン 0〜100%)。全てピクセル処理で iPhone Safari でも効きます。`);
     }
     if (hasRgbSplit) {
       lines.push(`- \`rgbSplit\`(0〜30px): 赤・シアンのRGB色収差ズレ幅。`);
@@ -6535,6 +7006,7 @@ function buildDynamicGroupPatchAiGuide({
 export async function exportGroupPatchPackage({
   groupIds = [],
   groupNames = {},
+  effectSets = {},
   clips = [],
   deck = [],
   audioData = null,
@@ -6569,6 +7041,9 @@ export async function exportGroupPatchPackage({
       audio: audioData
         ? { name: audioData.name || 'audio.m4a', duration: round4(audioData.duration || 0) }
         : undefined,
+      ...(Object.keys(normalizeEffectSets(effectSets)).length > 0
+        ? { effectSets: normalizeEffectSets(effectSets) }
+        : {}),
       clips: buildSerializedClips(matchedClips, deckMap),
     };
     const text = JSON.stringify(patchObj, null, 2) + '\n';
@@ -6616,6 +7091,9 @@ export async function exportGroupPatchPackage({
       audio: audioData
         ? { name: audioData.name || 'audio.m4a', duration: round4(audioData.duration || 0) }
         : undefined,
+      ...(Object.keys(normalizeEffectSets(effectSets)).length > 0
+        ? { effectSets: normalizeEffectSets(effectSets) }
+        : {}),
       clips: (() => {
         const ser = buildSerializedClips(gClips, deckMap);
         allSerializedClips.push(...ser);
@@ -6715,6 +7193,8 @@ export async function importGroupPatchFile(file, currentState, { onProgress } = 
       deck: res.deck,
       clips: res.clips,
       groupNames: res.groupNames || groupNames,
+      effectSets: res.effectSets || currentState?.effectSets || {},
+      fileNameBase: res.fileNameBase ?? sanitizeFileNameBase(currentState?.fileNameBase),
       replacedAssets: 0,
       addedAssets: 0,
       updatedGroups: res.stats?.updatedGroups || 1,
@@ -6776,8 +7256,7 @@ export async function importGroupPatchFile(file, currentState, { onProgress } = 
           attachEntryBytesHint(loadedItem, blob.size);
         }
       } else if (meta.textStyle) {
-        const canvas = renderTextThumbnailCanvas(meta.textStyle);
-        loadedItem = { id: assetId, name: assetName, isText: true, textStyle: meta.textStyle, canvas, thumbUrl: canvas.toDataURL('image/png') };
+        loadedItem = createTextDeckItem({ id: assetId, name: assetName, textStyle: meta.textStyle });
       }
 
       if (loadedItem) {
@@ -6828,6 +7307,7 @@ export async function importGroupPatchFile(file, currentState, { onProgress } = 
   });
 
   const nextGroupNames = { ...(groupNames || {}) };
+  let nextEffectSets = normalizeEffectSets(currentState?.effectSets);
   let nextClips = [...clips];
   let updatedGroups = 0;
   let updatedClips = 0;
@@ -6840,6 +7320,7 @@ export async function importGroupPatchFile(file, currentState, { onProgress } = 
     if (gJson.groupName) {
       nextGroupNames[gid] = String(gJson.groupName);
     }
+    nextEffectSets = mergeEffectSetsPatch(nextEffectSets, readEffectSetsField(gJson), warnings);
 
     const rawGClips = Array.isArray(gJson.clips) ? gJson.clips : [];
     const normalized = [];
@@ -6856,10 +7337,17 @@ export async function importGroupPatchFile(file, currentState, { onProgress } = 
 
   // v7.0.28: determine the merged deck's byte sizes at import time.
   await ensureDeckAssetBytesDetermined(nextDeck);
+  collectEffectSetWarnings(nextClips, nextDeck, nextEffectSets, warnings);
   return {
     deck: nextDeck,
     clips: nextClips,
     groupNames: nextGroupNames,
+    effectSets: nextEffectSets,
+    // v8.1.8: マニフェストに fileNameBase が書かれていればそれが正。
+    fileNameBase:
+      rootManifest && Object.prototype.hasOwnProperty.call(rootManifest, 'fileNameBase')
+        ? sanitizeFileNameBase(rootManifest.fileNameBase)
+        : sanitizeFileNameBase(currentState?.fileNameBase),
     replacedAssets,
     addedAssets,
     updatedGroups,
@@ -6984,15 +7472,7 @@ export async function importPatchPackZip(zipFile, currentState, { onProgress, pr
         upsertDeckItem(loaded);
       }
     } else if (meta.textStyle) {
-      const canvas = renderTextThumbnailCanvas(meta.textStyle);
-      upsertDeckItem({
-        id: assetId,
-        name: assetName,
-        isText: true,
-        textStyle: meta.textStyle,
-        canvas,
-        thumbUrl: canvas.toDataURL('image/png'),
-      });
+      upsertDeckItem(createTextDeckItem({ id: assetId, name: assetName, textStyle: meta.textStyle }));
     }
   }
 
@@ -7208,6 +7688,7 @@ export function buildAiIntroSpecPackage({
   stills = [],
   references = [],
   aiEditHistory = [],
+  effectSets = null,
 }) {
   const assetsSummary = (deck || []).map((d) => ({
     id: d.id,
@@ -7301,7 +7782,9 @@ ${JSON.stringify(normalizeStills(stills), null, 2)}
 
 `;
 
-  return `${leadInstruction}${contextBlock}${AI_FULL_SPEC_TEXT}`;
+  const normalizedSets = normalizeEffectSets(effectSets);
+  const effectSetsBlock = Object.keys(normalizedSets).length === 0 ? '' : `\n### プロジェクト定義エフェクトセット (effectSets)\n\`\`\`json\n${JSON.stringify(normalizedSets, null, 2)}\n\`\`\`\n`;
+  return `${leadInstruction}${contextBlock}${effectSetsBlock}${AI_FULL_SPEC_TEXT}`;
 }
 
 /**
@@ -7326,6 +7809,7 @@ export async function exportAiSampleZip({
   soloGroupIds = null,
   aiDebugQuality = 'high',
   aiDebugFps = 12,
+  effectSets = null,
 }) {
   const zip = new JSZip();
   const fullDur = Math.max(0.1, Number(audioData?.duration) || 30);
@@ -7346,6 +7830,7 @@ export async function exportAiSampleZip({
     stills,
     references,
     aiEditHistory,
+    effectSets,
   });
   zip.file('README_FOR_AI.md', readmeText);
 

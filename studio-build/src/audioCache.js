@@ -23,15 +23,15 @@
 //   サンプル精度の切り出しができないため常に対象外。分割パートには
 //   載せない。
 
-import { crc32OfBuffer, createCrc32Counter } from './zipEntries.js?ver=8.1.1';
+import { crc32OfBuffer, createCrc32Counter } from './zipEntries.js?ver=8.2.0';
 import {
   getMainSegments,
   estimateWholeTrackPcmBytes,
   WHOLE_TRACK_EXPORT_MAX_PCM_BYTES,
-} from './mainSegments.js?ver=8.1.1';
-import { analyzeWholeTrackEligibility } from './audio.js?ver=8.1.1';
-import { midiSettingsSignature } from './midiMain.js?ver=8.1.1';
-import { APP_VERSION } from './releaseNotes.js?ver=8.1.1';
+} from './mainSegments.js?ver=8.2.0';
+import { analyzeWholeTrackEligibility } from './audio.js?ver=8.2.0';
+import { midiSettingsSignature } from './midiMain.js?ver=8.2.0';
+import { APP_VERSION } from './releaseNotes.js?ver=8.2.0';
 
 // ミックス処理の世代。ミックス結果に影響するコード・既定値を変えたら
 // 必ず +1 する (AI_MAINTENANCE_GUIDE.md §10 参照)。

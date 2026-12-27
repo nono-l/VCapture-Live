@@ -39,12 +39,12 @@ import {
   getMainSegments,
   sniffAudioContainerHead,
   analyzeMp3Blob,
-} from './mainSegments.js?ver=8.1.1';
+} from './mainSegments.js?ver=8.2.0';
 import {
   buildAutoSegmentsFromFile,
   createSegmentedMainAudioData,
   createLazyMainAudioData,
-} from './audio.js?ver=8.1.1';
+} from './audio.js?ver=8.2.0';
 
 export const MP3_CONVERT_BITRATE_KBPS = 256;
 
@@ -61,7 +61,7 @@ let encoderModulePromise = null;
 /** Lazy-load the vendored lamejs module (first conversion only). */
 export function loadMp3EncoderModule() {
   if (!encoderModulePromise) {
-    encoderModulePromise = import('./vendor/lamejs.js?ver=8.1.1');
+    encoderModulePromise = import('./vendor/lamejs.js?ver=8.2.0');
   }
   return encoderModulePromise;
 }

@@ -14,6 +14,7 @@ import java.util.Locale;
 /** APK-only browser. Starting a network broadcast always takes an explicit native action. */
 public final class StudioActivity extends Activity {
     private StudioEdition edition;
+    private StudioHubs hubs;
     private static final int BG=0xff101216,TEXT=0xfff5f5f6,MINT=0xff7beace,RED=0xffff715e;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private WebView web;
@@ -102,7 +103,17 @@ public final class StudioActivity extends Activity {
         panel=new SwitchPanel(this,web,page,multi);
         page.addView(web,new LinearLayout.LayoutParams(-1,0,1));
         StudioEdition.configure(web);
+        if(edition.id.isEmpty()){
+            hubs=new StudioHubs(this,web);web.addJavascriptInterface(hubs,"StudioHubs");
+        }
         web.setWebViewClient(edition.new Client(){
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest r){
+                if(hubs!=null){
+                    WebResourceResponse local=hubs.response(r);
+                    if(local!=null)return local;
+                }
+                return super.shouldInterceptRequest(view,r);
+            }
             public boolean onRenderProcessGone(WebView v,RenderProcessGoneDetail d){
                 rendererGone=true;
                 if(panel!=null && job!=null && !job.done){
@@ -128,7 +139,7 @@ public final class StudioActivity extends Activity {
     }
     private void info(){
         if(job!=null && job.lan!=null){LanUi.show(this,job.lan);return;}
-        String text=job==null && multi?"STUDIO "+edition.label()+"\n最初は待機画面を送ります。「動画」は端末の動画、「画面共有」はスマホの画面、「STUDIO」は作品のみ。「待機」を再度押すと文言とメロディを設定できます。配信停止は上部の停止ボタンまたは通知から。":job==null?"VERMILION STUDIO "+edition.label()+"\n「メニュー」→「読込」→「プロジェクトを開く」でZIPを選択。終了前に「保存」でZIPを端末に保存してください。\n\n「今だけ配信」で作品だけを送信します。配信中のシークや変更もそのまま反映されます。":
+        String text=job==null && multi?"STUDIO "+edition.label()+"\n最初は待機画面を送ります。「動画」は端末の動画、「画面共有」はAndroid、「iPhone」は同じWi-FiのiPhone画面と音声、「STUDIO」は作品のみ。「待機」を再度押すと文言とメロディを設定できます。配信停止は上部の停止ボタンまたは通知から。":job==null?"VERMILION STUDIO "+edition.label()+"\n「メニュー」→「読込」→「プロジェクトを開く」でZIPを選択。終了前に「保存」でZIPを端末に保存してください。\n\n「今だけ配信」で作品だけを送信します。配信中のシークや変更もそのまま反映されます。":
             (job.rehearsal?"リハーサル（外部送信なし）":"配信状況")+"\n"+job.status+"\n"+(job.encodingInfo==null?"":job.encodingInfo)+"\n"+
             (job.rehearsal?"":job.show.net.uplink.status())+"\n作品音のピーク "+job.mix.inputPeak+" ／ マイク "+job.mix.peak+
             (feed==null?"":"\n"+feed.summary()+(feed.saved()<0?"":"\n作品の絵の保存 "+feed.saved()+"%"));
@@ -158,7 +169,7 @@ public final class StudioActivity extends Activity {
         ScrollView scroll=new ScrollView(this);scroll.addView(body);
         TextView note=new TextView(this);note.setTextColor(TEXT);
         note.setText((obs?"SHOWROOM ・ OBSアクセスキー":"保存済みの手動配信先")+"\n"+enc.summary(true,false)+" ／ AAC "+enc.aac+" kbps\n\n作品だけを送ります。再生・停止・シークや編集結果はすぐ反映されます。停止中の絵も配信されます。リハーサルでは絵がそろうまで繰り返し再生し、本番で再利用します。\n\n自動停止までの時間");
-        if(multi)note.setText((obs?"SHOWROOM ・ OBSアクセスキー":"保存済みの手動配信先")+"\n"+enc.summary(true,false)+" ／ AAC "+enc.aac+" kbps\n\n「配信者準備中」で開始します。動画・画面共有・STUDIO は配信中に選びます。解説マイクは待機中も有効です。\n\n自動停止までの時間");
+        if(multi)note.setText((obs?"SHOWROOM ・ OBSアクセスキー":"保存済みの手動配信先")+"\n"+enc.summary(true,false)+" ／ AAC "+enc.aac+" kbps\n\n「配信者準備中」で開始します。動画・画面共有・iPhone・STUDIO は配信中に選びます。iPhoneの音声は接続時に選択できます。解説マイクは待機中も有効です。\n\n自動停止までの時間");
         body.addView(note);
         CheckBox vertical=new CheckBox(this);vertical.setText("縦画面で配信（通常は横）");
         CheckBox music=new CheckBox(this);music.setText("待機メロディを流す");music.setChecked(true);
@@ -231,6 +242,7 @@ public final class StudioActivity extends Activity {
     }
     public void onRequestPermissionsResult(int code,String[] permissions,int[] result){
         super.onRequestPermissionsResult(code,permissions,result);
+        if(code==191){if(result.length==0 || result[0]!=PackageManager.PERMISSION_GRANTED)toast("解説マイクをオンにするにはマイク権限が必要です");return;}
         if(code==MicControl.REQUEST){micControl.result(job,result);return;}
         if(code==94 && !isFinishing()){dialog();return;}
         if(code==95 && panel!=null){
@@ -262,6 +274,7 @@ public final class StudioActivity extends Activity {
             .setNegativeButton("編集に戻る",null).setPositiveButton("終了",(d,i)->finish()).show();
     }
     protected void onDestroy(){
+        if(hubs!=null){hubs.close();if(!rendererGone)web.removeJavascriptInterface("StudioHubs");}
         if(portal!=null)portal.destroy();
         if((multi || choosing()) && !isFinishing() && job!=null && !job.done){
             if(panel!=null)panel.bind(null);

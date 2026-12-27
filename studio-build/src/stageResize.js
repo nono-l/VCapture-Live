@@ -12,7 +12,7 @@
 // のみ。リグの子は親ローカル座標なので変換しない (比率モードでも親の
 // 累積スケールが比を運ぶ)。キーフレームも同じ規則で変換する。
 // リグのポーズ (poses) はローカル空間のスナップショットなので対象外。
-import { normalizeStageSize } from './renderer.js?ver=8.1.1';
+import { normalizeStageSize } from './renderer.js?ver=8.2.0';
 
 export const STAGE_ANCHORS = [
   'top-left', 'top', 'top-right',

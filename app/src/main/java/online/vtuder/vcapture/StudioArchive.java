@@ -9,11 +9,11 @@ import org.json.JSONArray;
 
 /** Extract just the editor modules. The host, bridge, dependency versions and HTML are APK-owned. */
 final class StudioArchive {
-    static final String BUNDLED="8.1.1";
+    static final String BUNDLED="8.2.0";
     static final String MODULE="(?:vendor/)?[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,100}[.]js";
     static final String VERSION="[0-9]{1,4}(?:[.][0-9]{1,4}){2,3}";
     private static final String ROOT="vermilion-studio/assets/studio/";
-    private static final Pattern DEP=Pattern.compile("(\\bfrom\\s*|\\bimport\\s*\\(\\s*)(['\"])(react-dom/client|react|htm|jszip|mp4-muxer|webm-muxer|ag-psd)\\2");
+    private static final Pattern DEP=Pattern.compile("(\\bfrom\\s*|\\bimport\\s*\\(\\s*)(['\"])(react-dom/client|react|htm|jszip|mediabunny|mp4-muxer|webm-muxer|ag-psd)\\2");
     private static final Pattern LOCAL=Pattern.compile("(?:\\bfrom\\s*|\\bimport\\s*\\(\\s*)['\"][.]/("+MODULE+")(?:[?][^'\"]*)?['\"]");
     static final class Invalid extends IOException {
         private static final long serialVersionUID=1L;

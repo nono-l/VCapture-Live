@@ -7,7 +7,7 @@
  */
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import htm from 'htm';
-import { Icons } from './icons.js?ver=8.1.1';
+import { Icons } from './icons.js?ver=8.2.0';
 
 const html = htm.bind(React.createElement);
 

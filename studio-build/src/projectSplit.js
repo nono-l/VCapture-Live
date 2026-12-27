@@ -34,8 +34,8 @@
 //      the "usage-only" AI review video.
 // ---------------------------------------------------------------------------
 
-import { sliceClipsForRange, planAudioRangeSlice, collectClipAssetIds } from './projectRelay.js?ver=8.1.1';
-import { collectStillAssetIds } from './stillsModel.js?ver=8.1.1';
+import { sliceClipsForRange, planAudioRangeSlice, collectClipAssetIds } from './projectRelay.js?ver=8.2.0';
+import { collectStillAssetIds } from './stillsModel.js?ver=8.2.0';
 
 export const SPLIT_CATALOG_FORMAT = 'vermilion-studio-catalog';
 export const SPLIT_CATALOG_VERSION = '1.0.0';
@@ -115,6 +115,58 @@ export function sanitizeSplitBaseName(name, fallback = 'project') {
     .replace(/[\\/:*?"<>|\s]+/g, '_')
     .replace(/^_+|_+$/g, '');
   return cleaned || fallback;
+}
+
+// --- Project file-name base (v8.1.8) ----------------------------------------
+// Optional per-project `fileNameBase`: when set, every save name starts
+// with it (`{base}_{stamp}.zip` / `.json`, split parts keep their
+// `_part{n}of{N}_{start}-{end}s` suffix). Unset/empty keeps the historic
+// `vermilion_project_{stamp}` / `vermilion_modular_{stamp}` names, and the
+// field is dropped from the saved JSON (byte-identity for non-users).
+export const FILE_NAME_BASE_MAX = 64;
+
+/**
+ * Clean a user/AI-supplied file-name base. Path separators and
+ * <>:"/\|?* plus control chars are removed/collapsed, whitespace becomes
+ * underscores (same rule as sanitizeSplitBaseName), length is capped.
+ * Japanese text is kept. Returns '' when nothing usable remains.
+ */
+export function sanitizeFileNameBase(value) {
+  if (typeof value !== 'string') return '';
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim()
+    .replace(/[\\/:*?"<>|\s]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, FILE_NAME_BASE_MAX)
+    .replace(/_+$/g, '');
+  return cleaned;
+}
+
+/** Save file name for a whole-project save (ZIP / JSON / modular ZIP). */
+export function projectSaveFileName(fileNameBase, stamp, ext, { modular = false } = {}) {
+  const base = sanitizeFileNameBase(fileNameBase);
+  if (base) return `${base}_${stamp}.${ext}`;
+  return `${modular ? 'vermilion_modular' : 'vermilion_project'}_${stamp}.${ext}`;
+}
+
+/**
+ * Seed a file-name base from an opened project file's name. Returns ''
+ * for the historic vermilion_project_/vermilion_modular_ pattern (those
+ * names carry no project identity) and when nothing usable remains.
+ * Strips the extension, a trailing `_YYYYMMDD_HHMM` stamp, and a split
+ * part suffix (`_part{n}of{N}_...`), in either order.
+ */
+export function seedFileNameBaseFromFileName(fileName) {
+  let name = String(fileName || '').split(/[\\/]/).pop() || '';
+  name = name.replace(/\.[^.]+$/, '');
+  if (/^vermilion_(project|modular)(_|$)/i.test(name)) return '';
+  name = name.replace(/_part\d+of\d+(_.*)?$/i, '');
+  name = name.replace(/_\d{8}_\d{4}$/, '');
+  name = name.replace(/_part\d+of\d+(_.*)?$/i, '');
+  const base = sanitizeFileNameBase(name);
+  if (!base || /^vermilion_(project|modular)$/i.test(base)) return '';
+  return base;
 }
 
 /** Seconds for file names: one decimal, trailing ".0" dropped. */

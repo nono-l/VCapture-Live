@@ -87,7 +87,7 @@ public final class LiveActivity extends Activity implements Input.Listener {
     private boolean connected,visible,asking,notificationsAsked;
     private Uri file;
     private String fileName="";
-    private StudioGL.Caption caption;
+    private RemoteTools.Title caption;
     private Broadcast job;
     private MediaPlayer local;
     private int lastRound=-1;
@@ -275,7 +275,7 @@ public final class LiveActivity extends Activity implements Input.Listener {
             public void onSurfaceTextureUpdated(SurfaceTexture t){}
         });
         status=add(page,text("",14,MINT),10,0);
-        lanView=add(page,btn("視聴用 QR ・ テスト結果",v->{if(job!=null)LanUi.show(this,job.lan);}),8,46);
+        lanView=add(page,btn("視聴用 QR ・ ファイル受信 ・ 結果",v->{if(job!=null)LanUi.show(this,job.lan);}),8,46);
         show(lanView,false);
         LinearLayout actions=add(page,group(true),10,50);
         start=btn("●　配信開始",v->{
@@ -315,7 +315,7 @@ public final class LiveActivity extends Activity implements Input.Listener {
         Broadcast existing=Broadcast.active;
         if(existing!=null && existing.mode==SCREEN){
             job=existing;mode=SCREEN;music.setProgress(job.mix.music);voice.setProgress(job.mix.voice);duck.setChecked(job.mix.duck);
-            caption=job.caption;
+            caption=job.tools.title;
             if(caption!=null){title.setText(caption.text);top.setChecked(caption.top);large.setChecked(caption.large);applyTitle(true);}
             activeUI();
         }else if(getIntent().getBooleanExtra("studio-settings",false)){
@@ -332,9 +332,9 @@ public final class LiveActivity extends Activity implements Input.Listener {
         }else switchTo(FILE);
     }
     private void applyTitle(boolean display){
-        caption=display?new StudioGL.Caption(title.getText().toString(),top.isChecked(),large.isChecked()):null;
+        caption=display?new RemoteTools.Title(title.getText().toString(),top.isChecked(),large.isChecked()):null;
         if(caption!=null && caption.text.isEmpty())caption=null;
-        if(running())job.caption=caption;
+        if(running())job.tools.set(caption);
         if(display && caption!=null) {
             title.clearFocus();
             getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(title.getWindowToken(),0);
@@ -527,6 +527,7 @@ public final class LiveActivity extends Activity implements Input.Listener {
     }
     public void onRequestPermissionsResult(int request,String[] names,int[] grants){
         super.onRequestPermissionsResult(request,names,grants);
+        if(request==191){if(grants.length==0 || grants[0]!=PackageManager.PERMISSION_GRANTED)toast("解説マイクをオンにするにはマイク権限が必要です");return;}
         if(request==MicControl.REQUEST){micControl.result(job,grants);return;}
         if(request==12){requestStart();return;}
         if(grants.length==0 || grants[0]!=PackageManager.PERMISSION_GRANTED){Trace.note(request==11?"マイク権限なし":"カメラ権限なし");toast("権限が許可されませんでした");return;}
@@ -582,7 +583,7 @@ public final class LiveActivity extends Activity implements Input.Listener {
             mix.music=music.getProgress();mix.voice=voice.getProgress();mix.duck=duck.isChecked();
             job=new Broadcast(this,mode,w,h,metrics.densityDpi,mode==FILE?file:null,mode==USB?usb:null,program.isChecked(),ep,mix,options,inputW,inputH,sr,probe.isChecked(),!offline && useObs.isChecked());
             if(offline)job.lan=lanChoice;lanChoice=null;
-            job.pass=mode==FILE && pass.isChecked();job.listen=listen.isChecked();job.caption=caption;
+            job.pass=mode==FILE && pass.isChecked();job.listen=listen.isChecked();job.tools.set(caption);
             if(!offline && !job.pass && adaptive.isChecked() && options.kbps>48){
                 job.capKey=capKey();job.show.net.uplink.enabled=true;
             }
@@ -622,6 +623,15 @@ public final class LiveActivity extends Activity implements Input.Listener {
         comments.bind(job);
         if(job==null)return;
         portal.update(job);
+        RemoteTools.Title current=job.tools.title;
+        if(caption!=current){
+            boolean editing=title.hasFocus() || !title.getText().toString().equals(caption==null?"":caption.text);
+            caption=current;
+            capStatus.setText(current==null?"非表示":(current.top?"上段　":"下段　")+current.text);
+            if(current!=null && !editing){
+                title.setText(current.text);top.setChecked(current.top);large.setChecked(current.large);
+            }
+        }
         if(job.done){
             show(lanView,false);closeLocal();String result=job.status;job=null;offline=false;start.setBackground(bg(RED));start.setText("●　配信開始");
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);

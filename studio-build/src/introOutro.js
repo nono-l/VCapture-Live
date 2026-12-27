@@ -1,5 +1,5 @@
-import { STAGE_WIDTH, STAGE_HEIGHT } from './renderer.js?ver=8.1.1';
-import { drawQrCodeToCanvas } from './qrcode.js?ver=8.1.1';
+import { STAGE_WIDTH, STAGE_HEIGHT } from './renderer.js?ver=8.2.0';
+import { drawQrCodeToCanvas } from './qrcode.js?ver=8.2.0';
 
 export const MAX_SCROLL_TEXT_CHARS = 20000;
 

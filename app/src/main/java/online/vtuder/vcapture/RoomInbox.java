@@ -7,26 +7,44 @@ import java.util.*;
 /** Session-only queue. The renderer reads immutable items, never the network. */
 final class RoomInbox {
     static final int OFF=0,PICK=1,AUTO=2;
+    private static final java.util.concurrent.atomic.AtomicLong sequence=new java.util.concurrent.atomic.AtomicLong();
     static final class Entry {
-        final String name,text,group;
+        final long serial=sequence.incrementAndGet();
+        final String name,text,group,image;
         final long count,total,time,price;
         final boolean gift,estimate;
         boolean done;
         Entry(String who,String content,long n){this(who,content,n,n,"",-1,false);}
         Entry(String who,String content,long n,long all,String id,long sg,boolean approx){
+            this(who,content,n,all,id,sg,approx,"");
+        }
+        Entry(String who,String content,long n,long all,String id,long sg,boolean approx,String art){
+            image=art;
             name=who;text=content;count=n;total=all;group=id;price=sg;estimate=approx;
             gift=n>0;time=System.currentTimeMillis();
         }
-        Entry value(long n,long all){return new Entry(name,text,n,all,group,price,estimate);}
+        Entry value(long n,long all){return new Entry(name,text,n,all,group,price,estimate,image);}
+        Entry merge(Entry other,long all){
+            if(other==null)return value(count,all);
+            boolean unnamed=text.equals("ギフト") || text.startsWith("ギフト #");
+            return new Entry(name,unnamed?other.text:text,count+other.count,all,group,
+                price<0?other.price:price,price<0?other.estimate:estimate,image.isEmpty()?other.image:image);
+        }
         String cost(long n){
             if(price<0 || n>Long.MAX_VALUE/Math.max(1,price))return "価格不明";
             if(price==0)return "無料";
-            return (estimate?"約 ":"")+String.format(Locale.JAPAN,"%,d SG",price*n);
+            return String.format(Locale.JAPAN,"%,d SG",price*n)+(estimate?"相当":"");
         }
+        String unit(){return price>0?"単価 "+cost(1):cost(1);}
         String amount(){return "＋"+count+"個  "+cost(count)+"  ／ 累計 "+total+"個"+(count!=total && price>0?"  "+cost(total):"");}
+        String remoteAmount(){
+            String first=unit()+"　"+(done?"お礼済 ":"＋")+count+"個";
+            if(price>0)first+="　合計 "+cost(count);
+            return first+(total!=count?"\n累計 "+total+"個"+(price>0?"　"+cost(total):""):"");
+        }
         String details(){
             if(!gift)return text;
-            return text+"　"+(price>0?"単価 "+cost(1):cost(1))+"\n"+
+            return text+"　"+unit()+"\n"+
                 (done?"お礼済 ":"未対応 ＋")+count+"個  "+cost(count)+"　累計 "+total+"個  "+cost(total);
         }
         String line(){return name+"　"+text+(gift?"　"+amount():"");}
@@ -76,7 +94,33 @@ final class RoomInbox {
     private final Map<String,Entry> pending=new HashMap<>();
     private int comments,giftRows,skipped;
     private long units;
+    final RoomEvents monitor=new RoomEvents();
+    synchronized boolean observe(RoomStream source,String raw,org.json.JSONObject data){
+        if(!current(source))return false;
+        monitor.add(raw,data);return true;
+    }
     private RoomStream worker;
+    private String probe="";
+    synchronized boolean testing(){return !probe.isEmpty();}
+    synchronized String probeRoom(){return probe;}
+    private void clearQueue(){
+        items.clear();totals.clear();pending.clear();comments=giftRows=skipped=0;units=0;clearScreen();
+    }
+    private void listenPublic(){
+        state="他ルームを確認中";
+        worker=new RoomStream(this,probe,null);
+        worker.start();revision++;
+    }
+    synchronized boolean trial(String value){
+        if(!active || !local || closed)return false;
+        String room=normalize(value);
+        if(!value.isEmpty() && room.isEmpty())return false;
+        disconnect();monitor.clear();clearQueue();probe=room;
+        if(testing())listenPublic();else state="テスト・受信なし";
+        return true;
+    }
+    GiftImages<?> images;
+    synchronized void imageReady(){if(!closed)revision++;}
     ShowroomPolicy.Session session;
     private boolean active,closed,local,copy;
     volatile String state="未接続";
@@ -91,8 +135,12 @@ final class RoomInbox {
     }
     synchronized void apply(Settings next){
         if(closed)return;
+        if(local && testing()){settings=next;paused=false;clearScreen();return;}
         boolean changed=!settings.room.equals(next.room);
-        if(changed || !next.enabled)disconnect();
+        if(changed || !next.enabled){
+            disconnect();
+            if(!local)monitor.clear();
+        }
         if(changed){items.clear();totals.clear();pending.clear();comments=giftRows=skipped=0;units=0;}
         settings=next;paused=false;clearScreen();
         if(!active)return;
@@ -104,12 +152,12 @@ final class RoomInbox {
             worker.start();
         }
     }
-    synchronized void restart(){if(!closed){disconnect();apply(settings);}}
+    synchronized void restart(){if(!closed){disconnect();if(testing())listenPublic();else apply(settings);}}
     private void disconnect(){
         RoomStream old=worker;worker=null;if(old!=null)old.cancelStream();
     }
     synchronized void close(){
-        closed=true;active=false;disconnect();state="受信終了";clearScreen();
+        closed=true;monitor.clear();if(images!=null)images.close();active=false;disconnect();if(testing()){probe="";clearQueue();}state="受信終了";clearScreen();
     }
     synchronized boolean current(RoomStream source){return !closed && worker==source && source!=null;}
     synchronized void state(RoomStream source,String message){
@@ -129,7 +177,7 @@ final class RoomInbox {
             Entry old=pending.get(item.group);
             if(old!=null){
                 count(old,-1);items.remove(old);
-                item=item.value(old.count+item.count,sum);
+                item=item.merge(old,sum);
             }else item=item.value(item.count,sum);
             pending.put(item.group,item);
         }
@@ -140,14 +188,19 @@ final class RoomInbox {
             else{Entry lost=items.removeFirst();count(lost,-1);pending.remove(lost.group);skipped++;}
         }
         items.addLast(item);count(item,1);revision++;
+        if(images!=null && !item.image.isEmpty())images.lookup(item.image);
         if(settings.mode==AUTO && (!item.gift || settings.gifts))project(item,time);
     }
     synchronized void sample(){
-        if(!active || !local || closed)return;
+        if(!active || !local || closed || testing())return;
         accept(new Entry("テスト 太郎","こんばんは！ 音もきれいに届いています",0),now());
-        accept(new Entry("テスト 花子","花束",5,5,"demo",10,true),now());
+        accept(new Entry("テスト 花子","花束",5,5,"demo",10,true,GiftImages.SAMPLE),now());
     }
     synchronized boolean hasItems(){return !items.isEmpty();}
+    synchronized String giftInfo(){
+        String last=worker==null?"":worker.giftInfo();
+        return last.isEmpty()?"ギフトの受信情報はまだありません。":last;
+    }
     synchronized String diagnostics(){return worker==null?"":"\n"+worker.info();}
     synchronized String counts(){
         return "未対応　コメント "+comments+"　ギフト "+giftRows+" 件 / "+units+" 個"+(skipped>0?"　上限超過 "+skipped+" 件":"");
@@ -182,7 +235,7 @@ final class RoomInbox {
                 Entry other=pending.get(item.group);
                 if(other!=null){items.remove(other);count(other,-1);}
                 items.remove(item);
-                item=item.value(item.count+(other==null?0:other.count),totals.get(item.group));
+                item=other==null?item.value(item.count,totals.get(item.group)):other.merge(item,totals.get(item.group));
                 items.addLast(item);pending.put(item.group,item);
             }
         }
@@ -191,7 +244,19 @@ final class RoomInbox {
         if(done && (item==d.comment || item==d.gift || (!item.group.isEmpty() && d.gift!=null && item.group.equals(d.gift.group))))
             screen=new Display(item==d.comment?null:d.comment,d.untilComment,item.gift?null:d.gift,d.untilGift,d.top);
     }
-    synchronized boolean available(){return active && !copy && !closed && !paused && settings.mode!=OFF && (local || settings.enabled);}
+    synchronized boolean overlay(){return active && !copy && !closed && settings.mode!=OFF && (local || settings.enabled);}
+    synchronized boolean available(){return overlay() && !paused;}
+    synchronized boolean openForRemote(){return active && !closed;}
+    synchronized Entry find(long id){
+        for(Entry e:items)if(e.serial==id)return e;
+        return null;
+    }
+    synchronized boolean hide(Entry e){
+        Display d=screen;
+        if(e==null || (e!=d.comment && e!=d.gift))return false;
+        screen=new Display(e==d.comment?null:d.comment,d.untilComment,e==d.gift?null:d.gift,d.untilGift,d.top);
+        revision++;return true;
+    }
     synchronized boolean show(Entry item){
         if(!items.contains(item))return false;
         return project(item,now());

@@ -20,12 +20,15 @@ final class RoomPanel {
     private RoomInbox inbox=new RoomInbox();
     private Broadcast job;
     private int seen=-1;
+    private RemoteTools.Title lastTitle;
     private boolean active;
     private AlertDialog window;
     private int filter;
     private boolean completed;
     private TextView heading,info;
-    private Button tab,pause,action;
+    private Button tab,pause,action,remote,trial;
+    private boolean standalone;
+    private String testName="";
     private ListView list;
     private Rows rows;
     private final SimpleDateFormat clock=new SimpleDateFormat("HH:mm:ss",Locale.JAPAN);
@@ -37,7 +40,7 @@ final class RoomPanel {
     }
     RoomPanel(Activity a,LinearLayout page,ShowroomPortal portal){
         host=a;this.portal=portal;prefs=store(a);
-        portal.onRoom(this::settings);
+        if(portal!=null)portal.onRoom(this::settings);
         LinearLayout bar=row();page.addView(bar,-1,dp(40));
         handle=button("",v->open());handle.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
         handle.setPadding(dp(9),0,dp(3),0);handle.setSingleLine();handle.setEllipsize(TextUtils.TruncateAt.END);
@@ -51,34 +54,44 @@ final class RoomPanel {
     }
     void bind(Broadcast b){
         if(b!=job){
-            job=b;if(b!=null)inbox=b.inbox;
+            job=b;testName="";if(b!=null)inbox=b.inbox;
             completed=false;filter=0;seen=-1;
         }
         boolean live=job!=null && job.live && !job.done;
+        if(window!=null && remote!=null && live){
+            String label=job.remote!=null?"接続QR":"リモコン";
+            if(!label.contentEquals(remote.getText()))remote.setText(label);
+        }
+        if(live && job.tools.title!=lastTitle){lastTitle=job.tools.title;seen=-1;}
         if(live!=active || seen!=inbox.revision){active=live;draw();}
     }
     void refresh(){draw();}
     private void draw(){
         seen=inbox.revision;
-        caption.setText(job!=null && job.caption!=null?"テロップ●":"テロップ");
+        caption.setText(job!=null && job.tools.title!=null?"テロップ●":"テロップ");
         caption.setVisibility(host instanceof StudioActivity && active && !job.pass?View.VISIBLE:View.GONE);
-        boolean linked=job!=null && !job.done?job.linked:portal.retained();
+        boolean linked=job!=null && !job.done?job.linked:portal!=null && portal.retained();
         site.setVisibility(linked?View.VISIBLE:View.GONE);
         String label=active || inbox.hasItems()?inbox.counts():read(host).enabled?"SHOWROOM　コメント・ギフト　受信設定済み":"SHOWROOM　コメント・ギフト設定";
         if(active && !job.rehearsal && !inbox.settings.enabled)label="SHOWROOM　受信オフ・設定を開く";
-        if(active && job.rehearsal && !inbox.hasItems())label="コメント・ギフト　見本を試す";
+        if(active && job.rehearsal && !inbox.hasItems())label="コメント・ギフト　テスト";
+        if(inbox.testing())label="他ルーム受信テスト　"+inbox.counts();
         handle.setText("▴  "+label);handle.setContentDescription("コメントとギフトを開く　"+label);
         boolean visible=active && !job.pass && inbox.settings.mode!=RoomInbox.OFF && (job.rehearsal || inbox.settings.enabled);
         hide.setVisibility(visible?View.VISIBLE:View.GONE);hide.setText(inbox.paused?"表示再開":"表示停止");
         if(window==null || !window.isShowing())return;
+        remote.setVisibility(active?View.VISIBLE:View.GONE);
+        remote.setText(active && job.remote!=null?"接続QR":"リモコン");
+        trial.setVisibility(standalone || (active && job.rehearsal)?View.VISIBLE:View.GONE);
+        trial.setText(inbox.testing()?"受信テスト中　変更"+(standalone?"":"・終了"):"他ルーム受信テスト");
         heading.setText((completed?"対応済み一覧　／　":"")+inbox.counts());
-        info.setText((active?inbox.state:job!=null&&!job.done?"配信準備中":inbox.hasItems()?"受信終了":"本番配信で受信開始")+
+        info.setText((inbox.testing()?"受信テスト　"+inbox.state+"　"+(testName.isEmpty()?inbox.probeRoom():testName+"　ID "+inbox.probeRoom()):active?inbox.state:job!=null&&!job.done?"配信準備中":inbox.hasItems()?"受信終了":"本番配信で受信開始")+
             (active && job.pass?"　無変換・合成不可":visible?inbox.paused?"　映像表示停止中":inbox.settings.mode==RoomInbox.AUTO?"　自動表示":"　選択表示":"　映像表示なし")+
             inbox.diagnostics());
         tab.setText(completed?"未対応へ":"対応済みへ");
         pause.setVisibility(visible?View.VISIBLE:View.GONE);pause.setText(inbox.paused?"表示再開":"表示停止");
-        action.setVisibility(active && (job.rehearsal || inbox.settings.enabled)?View.VISIBLE:View.GONE);
-        action.setText(active && job.rehearsal?"見本追加":"再接続");
+        action.setVisibility(standalone || (active && (job.rehearsal || inbox.settings.enabled))?View.VISIBLE:View.GONE);
+        action.setText(active && job.rehearsal && !inbox.testing()?"見本追加":"再接続");
         rows.data=inbox.list(completed,filter);
         rows.notifyDataSetChanged();
     }
@@ -101,18 +114,87 @@ final class RoomPanel {
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
     }
+    static void probe(Activity host){
+        RoomPanel panel=new RoomPanel(host,new LinearLayout(host),null);
+        panel.standalone=true;
+        panel.inbox.images=new GiftImages<android.graphics.Bitmap>(new java.io.File(host.getCacheDir(),"showroom-gifts"),
+            GiftBitmap::decode,panel.inbox::imageReady,GiftImages::download);
+        panel.inbox.start(new RoomInbox.Settings("",false,RoomInbox.OFF,false,false),true,false);
+        panel.probeDialog();
+    }
+    private void probeDialog(){
+        final RoomInbox target=inbox;
+        LinearLayout box=column();box.setPadding(dp(18),dp(10),dp(18),dp(10));
+        Button browse=button("配信中のルームをブラウザで選ぶ　›",null);
+        browse.setBackgroundColor(0xff225c51);browse.setTextSize(15);box.addView(browse,-1,dp(54));
+        box.addView(text("配信中の一覧から選んで受信できます。本番ルームの設定は変わりません。",WHITE,14));
+        box.addView(text("URL・数字IDを直接指定する場合",MUTED,12));
+        EditText input=new EditText(host);input.setSingleLine();input.setHint("https://www.showroom-live.com/r/…");
+        input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+        input.setSaveEnabled(false);input.setText(target.probeRoom());box.addView(input);
+        box.addView(text("接続後に届いたコメントとギフトを表示します。公式アプリ等で実際に投げた有料ギフトは通常どおり消費されます。切替・終了でテスト一覧は消えます。",AMBER,13));
+        if(!standalone)box.addView(text("リモコンやWi-Fi視聴中の端末にも、表示した内容が見えます。",MUTED,13));
+        ScrollView sc=new ScrollView(host);sc.addView(box);
+        AlertDialog.Builder builder=new AlertDialog.Builder(host).setTitle("他ルーム受信テスト").setView(sc)
+            .setNegativeButton("戻る",null).setPositiveButton("受信開始",null);
+        if(!standalone && target.testing())builder.setNeutralButton("受信終了",(d,i)->{
+            if(target==inbox){target.trial("");filterReset();draw();}
+        });
+        AlertDialog dlg=builder.create();
+        dlg.setOnDismissListener(d->{if(standalone && window==null)target.close();});
+        secure(dlg);
+        dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        box.setFocusableInTouchMode(true);box.requestFocus();
+        RoomPicker.Selection start=(room,name)->{
+            if(!dlg.isShowing())return;
+            if(target!=inbox || !target.trial(room)){dlg.dismiss();return;}
+            testName=name;
+            if(standalone && window==null){
+                open();
+                final AlertDialog bound=window;
+                heading.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+                    public void onViewAttachedToWindow(View v){}
+                    public void onViewDetachedFromWindow(View v){target.close();}
+                });
+                heading.post(new Runnable(){public void run(){
+                    if(window!=bound || !bound.isShowing() || host.isDestroyed() || host.isFinishing()){target.close();return;}
+                    if(seen!=target.revision)draw();
+                    heading.postDelayed(this,400);
+                }});
+            }
+            filterReset();draw();dlg.dismiss();
+        };
+        browse.setOnClickListener(v->new RoomPicker(host,start).show());
+        dlg.getButton(-1).setOnClickListener(v->{
+            String room=RoomInbox.normalize(input.getText().toString());
+            if(room.isEmpty()){input.setError("公開ルームのURLまたは数字IDを確認してください");return;}
+            start.choose(room,"");
+        });
+    }
+    private void filterReset(){
+        completed=false;
+        if(list!=null)list.setSelection(0);
+    }
     private void open(){
-        if(!active && !inbox.hasItems()){settings();return;}
+        if(!standalone && !active && !inbox.hasItems()){settings();return;}
         LinearLayout box=column();box.setBackgroundColor(BG);box.setPadding(dp(8),dp(6),dp(8),dp(6));
         LinearLayout tools=row();box.addView(tools,-1,dp(42));
-        add(tools,"設定",v->settings());
-        action=add(tools,"",v->{if(active){if(job.rehearsal)inbox.sample();else inbox.restart();draw();}});
+        if(!standalone)add(tools,"設定",v->settings());
+        remote=add(tools,"リモコン",v->{if(active)LanUi.remote(host,job);});
+        remote.setTextColor(WHITE);remote.setBackgroundColor(0xff256459);
+        action=add(tools,"",v->{if(standalone || active){
+            if(!standalone && job.rehearsal && !inbox.testing())inbox.sample();else inbox.restart();draw();
+        }});
         pause=add(tools,"",v->{inbox.pause(!inbox.paused);draw();});pause.setTextColor(AMBER);
-        add(tools,"しまう ▼",v->window.dismiss());
-        heading=text("",WHITE,14);box.addView(heading);
+        add(tools,standalone?"受信終了":"しまう ▼",v->window.dismiss());
+        trial=button("他ルーム受信テスト",v->probeDialog());box.addView(trial,-1,dp(40));
+        LinearLayout stats=row();box.addView(stats,-1,-2);
+        heading=text("",WHITE,13);stats.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
+        Button events=button("全イベント ›",v->new EventMonitor(host,inbox).open());
+        events.setTextColor(MINT);stats.addView(events,dp(106),dp(44));
         info=text("",MUTED,11);box.addView(info);info.setMaxLines(3);
         info.setOnClickListener(v->new AlertDialog.Builder(host).setTitle("受信状況")
-            .setMessage(inbox.state+inbox.diagnostics()+"\n\n「本人」は公式応答にルーム主の情報がある場合に表示します。種類は受信したイベント番号と件数です。")
+            .setMessage(inbox.state+inbox.diagnostics()+"\n\n"+inbox.giftInfo()+"\nJSON は受信メッセージ、一覧はギフト一覧から補った項目です。\n\n「本人」は公式応答にルーム主の情報がある場合に表示します。種類は受信したイベント番号と件数です。")
             .setPositiveButton("閉じる",null).show());
         LinearLayout filters=row();box.addView(filters,-1,dp(40));
         Button[] options=new Button[3];String[] labels={"すべて","コメント","ギフト"};
@@ -130,7 +212,7 @@ final class RoomPanel {
         TextView empty=text("該当する項目はありません",MUTED,14);empty.setGravity(Gravity.CENTER);
         box.addView(empty,new LinearLayout.LayoutParams(-1,0,1));list.setEmptyView(empty);
         window=new AlertDialog.Builder(host).setView(box).create();
-        window.setOnDismissListener(d->{window=null;list=null;rows=null;});
+        window.setOnDismissListener(d->{if(standalone)inbox.close();window=null;list=null;rows=null;});
         secure(window);
         Window w=window.getWindow();w.setGravity(Gravity.BOTTOM);
         w.setLayout(-1,(int)(host.getResources().getDisplayMetrics().heightPixels*.87f));
@@ -155,7 +237,17 @@ final class RoomPanel {
             }
             Button mark=button(done?"戻す":"済 ✓",v->{inbox.mark(e,!done);draw();});
             mark.setBackgroundColor(0xff28635b);mark.setTextColor(WHITE);line.addView(mark,dp(60),-1);
-            item.addView(text(e.details(),WHITE,15));item.addView(text(clock.format(new Date(e.time)),MUTED,11));
+            LinearLayout detail=row();item.addView(detail,-1,-2);
+            if(e.gift && !e.image.isEmpty() && inbox.images!=null){
+                ImageView thumb=new ImageView(host);
+                thumb.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                thumb.setPadding(dp(4),dp(4),dp(4),dp(4));
+                thumb.setImageBitmap((android.graphics.Bitmap)inbox.images.lookup(e.image));
+                thumb.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                detail.addView(thumb,dp(56),dp(56));
+            }
+            detail.addView(text(e.details(),WHITE,15),new LinearLayout.LayoutParams(0,-2,1));
+            item.addView(text(clock.format(new Date(e.time)),MUTED,11));
             return item;
         }
     }
@@ -165,7 +257,7 @@ final class RoomPanel {
     private void editCaption(){
         final Broadcast target=job;
         if(target==null || target.done || !target.live || target.pass)return;
-        StudioGL.Caption last=target.caption;
+        RemoteTools.Title last=target.tools.title;
         LinearLayout box=column();box.setPadding(dp(16),dp(8),dp(16),dp(8));
         box.addView(text("映像に最大3行を表示。入力中の文字は「反映」を押すまで映りません。切替後も表示を続けます。",MUTED,13));
         EditText field=new EditText(host);
@@ -180,7 +272,7 @@ final class RoomPanel {
         ScrollView sc=new ScrollView(host);sc.addView(box);
         AlertDialog dlg=new AlertDialog.Builder(host).setTitle("配信テロップ").setView(sc)
             .setNegativeButton("戻る",null).setNeutralButton("非表示",(d,i)->{
-                if(job==target && !target.done)target.caption=null;
+                if(job==target && !target.done)target.tools.set(null);
                 caption.setText("テロップ");
             }).setPositiveButton("反映",null).create();
         secure(dlg);
@@ -189,7 +281,7 @@ final class RoomPanel {
             String s=field.getText().toString().trim();
             if(s.isEmpty()){field.setError("表示する文を入力してください");return;}
             if(s.split("\n",-1).length>3){field.setError("改行は2回までです");return;}
-            target.caption=new StudioGL.Caption(s,upper.isChecked(),large.isChecked());
+            target.tools.set(new RemoteTools.Title(s,upper.isChecked(),large.isChecked()));
             caption.setText("テロップ●");dlg.dismiss();note("テロップを反映しました");
         });
     }
@@ -214,10 +306,10 @@ final class RoomPanel {
         String[] names={"重ねない（手元だけ）","選んで「映す」／ 10秒","自動で最新を表示 ／ 10秒"};
         for(int i=0;i<3;i++){RadioButton b=new RadioButton(host);b.setId(10+i);b.setText(names[i]);group.addView(b);}
         group.check(s.mode+10);
-        CheckBox gifts=check(box,"ギフトも映す（送り主・個数・金額）",s.gifts);
+        CheckBox gifts=check(box,"ギフトも映す（画像・名前・送り主・個数・金額）",s.gifts);
         CheckBox top=check(box,"上に表示（通常は下・テロップ優先）",s.top);
         box.addView(text("自動では受信した内容がすぐ視聴者に見えます。無変換では映像に合成できません。受信には配信キー不要。URL は共有用の追加情報を除いて保存します。",MUTED,12));
-        box.addView(text("同じ人・同じギフトは合算します。「済」で未対応分を消し、次から差分を表示。「対応済みへ」で戻せます。SG は一覧のポイントに基づく目安です。無料ギフトと価格不明は別に表示します。",MUTED,12));
+        box.addView(text("同じ人・同じギフトは合算します。「済」で未対応分を消し、次から差分を表示。「対応済みへ」で戻せます。一覧の point を1個の SG 相当額として扱います。無料ギフトと価格不明は別に表示します。",MUTED,12));
         box.addView(text("リハーサルと Wi-Fi テストでは「見本追加」で操作を試せます。ルーム変更で一覧は消えます。",MUTED,12));
         ScrollView sc=new ScrollView(host);sc.addView(box);
         AlertDialog dlg=new AlertDialog.Builder(host).setTitle("SHOWROOM  コメント・ギフト").setView(sc)

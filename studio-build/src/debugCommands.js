@@ -8,12 +8,12 @@
  * "format": "vermilion-studio-patch" / "vermilion-studio-group-patch" の差分パッチも受け付ける（プロジェクトへ即適用）。
  * 仕様の詳細は DEBUG_COMMANDS.md（＝ DEBUG_REFERENCE の文章）を参照。
  */
-import { APP_VERSION } from './releaseNotes.js?ver=8.1.1';
-import { renderStageFrame, renderProfile, getShadowPoolStats } from './renderer.js?ver=8.1.1';
-import { getAudioEnergyAtTime } from './audio.js?ver=8.1.1';
-import { canvasBlurFilterSupported, shadowBlurBackend, getBlurPoolStats, shadowCanvasCpu } from './glBlur.js?ver=8.1.1';
-import { getPendingExportInfo, discardPendingExports } from './exportResume.js?ver=8.1.1';
-import { previewSettings } from './appSettings.js?ver=8.1.1';
+import { APP_VERSION } from './releaseNotes.js?ver=8.2.0';
+import { renderStageFrame, renderProfile, getShadowPoolStats } from './renderer.js?ver=8.2.0';
+import { getAudioEnergyAtTime } from './audio.js?ver=8.2.0';
+import { canvasBlurFilterSupported, shadowBlurBackend, getBlurPoolStats, shadowCanvasCpu } from './glBlur.js?ver=8.2.0';
+import { getPendingExportInfo, discardPendingExports } from './exportResume.js?ver=8.2.0';
+import { previewSettings } from './appSettings.js?ver=8.2.0';
 
 export const DEBUG_FORMAT = 'vermilion-debug';
 const FLAGS_KEY = 'vermilion_studio_debug_flags';

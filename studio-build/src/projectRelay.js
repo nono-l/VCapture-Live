@@ -40,10 +40,11 @@ import {
   evaluateClipFilters,
   evaluateClipZIndex,
   evaluateClipZMode,
-} from './renderer.js?ver=8.1.1';
-import { parseMp3Frames, segmentRangesInWindow } from './mainSegments.js?ver=8.1.1';
-import { normalizeStills } from './stillsModel.js?ver=8.1.1';
-import { normalizeReferences, planReferenceImport, referenceEntrySize } from './referencesModel.js?ver=8.1.1';
+} from './renderer.js?ver=8.2.0';
+import { carrySwapsAtCut } from './assetMorph.js?ver=8.2.0';
+import { parseMp3Frames, segmentRangesInWindow } from './mainSegments.js?ver=8.2.0';
+import { normalizeStills } from './stillsModel.js?ver=8.2.0';
+import { normalizeReferences, planReferenceImport, referenceEntrySize } from './referencesModel.js?ver=8.2.0';
 
 function round4(num) {
   return Math.round((Number(num) || 0) * 10000) / 10000;
@@ -88,6 +89,19 @@ export function collectClipAssetIds(clip) {
       }
     }
   }
+  return ids;
+}
+
+/**
+ * v8.1.12: the same collection over a whole timeline — the single
+ * source of truth for "is this deck asset used". Judging by
+ * clip.assetId alone deleted expression / blink / lip-sync images
+ * from the asset manager's 未使用削除. A new clip field that holds an
+ * asset ID must be added to collectClipAssetIds() above.
+ */
+export function collectTimelineAssetIds(clips) {
+  const ids = new Set();
+  for (const clip of clips || []) for (const id of collectClipAssetIds(clip)) ids.add(id);
   return ids;
 }
 
@@ -180,17 +194,16 @@ function sliceAssetSwaps(clip, shift, newDur) {
   if (swaps.length === 0) return [];
   // The swap active at the cut point becomes the time-0 swap (mirrors
   // the timeline split), later swaps shift by the cut amount.
-  let active = null;
+  // v8.1.13: 途中の角度で止めている切替は、相手の絵も一緒に 0 秒へ置く（carrySwapsAtCut）
+  const head = carrySwapsAtCut({ ...clip, assetSwaps: swaps }, shift);
   const rest = [];
   for (const sw of swaps) {
     const t = Number(sw.time) || 0;
-    if (t <= shift + 0.0001) {
-      active = sw;
-    } else if (t - shift <= newDur + 0.0001) {
+    if (t > shift + 0.0001 && t - shift <= newDur + 0.0001) {
       rest.push({ ...sw, time: round4(Math.min(t - shift, newDur)) });
     }
   }
-  return active ? [{ ...active, time: 0 }, ...rest] : rest;
+  return [...head, ...rest];
 }
 
 /**
@@ -522,6 +535,12 @@ export function remapAppendedProject({ incoming, existing, timeOffset }) {
   for (const [gid, name] of Object.entries(inGroupNames)) {
     groupNames[mapGroup(gid)] = name;
   }
+  // v8.1.7: プロジェクト定義エフェクトセットは名前で引くためID振り直し不要。
+  // 連結時は相手側の定義をそのまま持ち込む（同名は相手側が勝つ）。
+  const effectSets =
+    incoming?.effectSets && typeof incoming.effectSets === 'object'
+      ? { ...incoming.effectSets }
+      : {};
   const assetGroups = inAssetGroups.map((g) => ({
     ...g,
     id: assetGroupMap.has(String(g.id)) ? assetGroupMap.get(String(g.id)) : g.id,
@@ -587,6 +606,7 @@ export function remapAppendedProject({ incoming, existing, timeOffset }) {
     deck,
     clips,
     groupNames,
+    effectSets,
     assetGroups,
     sceneGroups,
     stills,

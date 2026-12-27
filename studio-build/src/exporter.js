@@ -1,4 +1,4 @@
-import { STAGE_WIDTH, STAGE_HEIGHT, getStageSize, normalizeStageSize, EXPORT_FPS, renderStageFrame, renderAiDebugHud, renderProfile, clearDownscaleCache, clearTextBitmapCache } from './renderer.js?ver=8.1.1';
+import { STAGE_WIDTH, STAGE_HEIGHT, getStageSize, normalizeStageSize, EXPORT_FPS, createExportRenderSession, renderStageFrame, renderAiDebugHud, computeAiHudBands, renderProfile, clearDownscaleCache, clearTextBitmapCache } from './renderer.js?ver=8.2.0';
 
 // v8.1.0: 書き出し解像度はステージに対する倍率で決める (ステージが
 // 座標系、解像度指定は出力ピクセルの倍率)。偶数丸めは H.264 の都合。
@@ -7,15 +7,27 @@ const stageOutDims = (stage, factor) => ({
   outWidth: evenRound(stage.width * factor),
   outHeight: evenRound(stage.height * factor),
 });
-import { getAudioEnergyAtTime, predecodeAudioAssets, ensureMainAudioBuffer, ensureSegmentBuffer, ensureWholeTrackBuffer, releaseWholeTrackBuffer, releaseMainSegmentBuffers, isSeDecodeCandidate, ensureVideoFrames, isVideoFramesPending } from './audio.js?ver=8.1.1';
-import { scheduleExportPhaseCheckpoints } from './loadLogStore.js?ver=8.1.1';
-import { getMainSegments, segmentStartOffsets, WHOLE_TRACK_EXPORT_MAX_PCM_BYTES } from './mainSegments.js?ver=8.1.1';
-import { buildVocalEffectChain, buildBgmVocalCancelChain } from './vocalMix.js?ver=8.1.1';
-import { renderCardSlideFrame } from './introOutro.js?ver=8.1.1';
-import { computeExportFingerprint, createExportResumeStore, createCheckpointStore } from './exportResume.js?ver=8.1.1';
-import { createParallelFrameRenderer, lastParallelSkipReason } from './exportParallel.js?ver=8.1.1';
-import { shadowBlurBackend } from './glBlur.js?ver=8.1.1';
-import { APP_VERSION } from './releaseNotes.js?ver=8.1.1';
+// v8.1.10: AI確認用のステージ描画先（出力キャンバスとは別。帯の間へ等倍で貼る）
+function createAiStageSurface(width, height, alpha = false) {
+  const canvas =
+    typeof document !== 'undefined' && document.createElement
+      ? document.createElement('canvas')
+      : new OffscreenCanvas(width, height);
+  canvas.width = width;
+  canvas.height = height;
+  return { canvas, ctx: canvas.getContext('2d', { alpha: Boolean(alpha) }), width, height };
+}
+const isAiStateMarkLike = (m) => Boolean(m && /^[0-9a-f]{8}$/.test(String(m.hash || '')));
+import { getAudioEnergyAtTime, predecodeAudioAssets, ensureMainAudioBuffer, ensureSegmentBuffer, ensureWholeTrackBuffer, releaseWholeTrackBuffer, releaseMainSegmentBuffers, isSeDecodeCandidate, ensureVideoFrames, isVideoFramesPending } from './audio.js?ver=8.2.0';
+import { scheduleExportPhaseCheckpoints } from './loadLogStore.js?ver=8.2.0';
+import { getMainSegments, segmentStartOffsets, WHOLE_TRACK_EXPORT_MAX_PCM_BYTES } from './mainSegments.js?ver=8.2.0';
+import { buildVocalEffectChain, buildBgmVocalCancelChain } from './vocalMix.js?ver=8.2.0';
+import { renderCardSlideFrame } from './introOutro.js?ver=8.2.0';
+import { computeExportFingerprint, createExportResumeStore, createCheckpointStore } from './exportResume.js?ver=8.2.0';
+import { createParallelFrameRenderer, lastParallelSkipReason } from './exportParallel.js?ver=8.2.0';
+import { shadowBlurBackend } from './glBlur.js?ver=8.2.0';
+import { ensureAudioContextRunning } from './audioSession.js?ver=8.2.0';
+import { APP_VERSION } from './releaseNotes.js?ver=8.2.0';
 import {
   buildAudioCacheKey,
   compareAudioCacheKeys,
@@ -24,14 +36,14 @@ import {
   audioCacheAscBytes,
   audioCacheSettingsLabel,
   AUDIO_CACHE_PART_LABELS,
-} from './audioCache.js?ver=8.1.1';
+} from './audioCache.js?ver=8.2.0';
 import {
   ANIMATED_IMAGE_FORMATS,
   encodeAnimatedGif,
   encodeAnimatedPng,
   encodeAnimatedWebp,
   detectNativeWebpEncodeSupport,
-} from './animatedImageEncoder.js?ver=8.1.1';
+} from './animatedImageEncoder.js?ver=8.2.0';
 
 export { ANIMATED_IMAGE_FORMATS, detectNativeWebpEncodeSupport };
 
@@ -488,9 +500,17 @@ export function computeExportPlan({
       ultra: { factor: 1, videoBitrate: 6_500_000, audioBitrate: 128_000 },
     };
     const def = presetDefs[qKey] || presetDefs.high;
+    // v8.1.10: 上下のデバッグ帯はステージの外に足す（絵を隠さない）。
+    // 出力 = 上の帯 + ステージ（従来と同じ倍率・同じ寸法）+ 下の帯。
+    // ビットレートは足した面積の分だけ比例で上げ、ステージ部分の画質を保つ。
+    const stageDims = stageOutDims(stage, def.factor);
+    const bands = computeAiHudBands(stageDims.outWidth, stage.width);
+    const outHeightWithBands = stageDims.outHeight + bands.top + bands.bottom;
+    const areaRatio = outHeightWithBands / Math.max(1, stageDims.outHeight);
     const chosen = {
-      ...stageOutDims(stage, def.factor),
-      videoBitrate: def.videoBitrate,
+      outWidth: stageDims.outWidth,
+      outHeight: outHeightWithBands,
+      videoBitrate: Math.round((def.videoBitrate * areaRatio) / 1000) * 1000,
       audioBitrate: def.audioBitrate,
     };
     chosen.resolutionLabel = `${chosen.outWidth}×${chosen.outHeight}`;
@@ -505,6 +525,10 @@ export function computeExportPlan({
       estimatedMb,
       resolutionLabel: chosen.resolutionLabel,
       qualityKey: qKey in presets ? qKey : 'high',
+      // v8.1.10: ステージ部分の寸法と帯（renderAt がステージを y = hudBands.top に置く）
+      stageOutWidth: stageDims.outWidth,
+      stageOutHeight: stageDims.outHeight,
+      hudBands: bands,
     };
   }
 
@@ -2574,9 +2598,8 @@ async function exportWithMediaRecorder({
 }) {
   const frameIntervalMs = 1000 / targetFps;
   const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-  if (audioCtx.state === 'suspended') {
-    await audioCtx.resume();
-  }
+  // v8.1.13: 着信後の 'interrupted' でも resume し、宣言も置き直す。
+  await ensureAudioContextRunning(audioCtx);
 
   const rawStream = offCanvas.captureStream(0);
   const videoTrack = rawStream.getVideoTracks()[0] || null;
@@ -2884,6 +2907,7 @@ export async function exportCanvasVideo({
   exportEngine = 'auto', // 'auto' (WebCodecs fast offline) | 'realtime' (MediaRecorder)
   bpm = 128,
   beatOffset = 0,
+  effectSets = null, // v8.1.7: プロジェクト定義エフェクトセット
   introOutroConfig = null,
   vocalTrack = null,
   vocalMixConfig = null,
@@ -2895,6 +2919,7 @@ export async function exportCanvasVideo({
   signal,
   benchmark = null, // v6.18.18: { parallel: 'auto' | 'off', label } 書き出しベンチマーク
   audioCacheBridge = null, // v7.0.29: AAC キャッシュ (app が標準書き出しでのみ渡す)
+  aiStateMark = null, // v8.1.10: AI確認用動画に焼き込む状態の印（aiStateMark.js の buildAiStateMark）
 }) {
   const tStartWall = performance.now();
   const fullDur = Math.max(0.1, audioData.duration);
@@ -2957,6 +2982,14 @@ export async function exportCanvasVideo({
 
   const offCtx = offCanvas.getContext('2d', { alpha: false });
 
+  // v8.1.10: AI確認用はステージを別キャンバスへ本番と同じ寸法で描き、
+  // 出力キャンバスの上下の帯の間（y = hudBands.top）へ等倍で貼る。
+  // 帯は外付けなので絵に重ならない。通常の書き出しは従来どおり offCanvas へ直接描く。
+  const aiHudBands = aiDebugMode && plan.hudBands ? plan.hudBands : null;
+  const aiStage = aiHudBands
+    ? createAiStageSurface(plan.stageOutWidth, plan.stageOutHeight)
+    : { canvas: offCanvas, ctx: offCtx, width: outWidth, height: outHeight };
+
   let wakeLock = null;
   const acquireWakeLock = async () => {
     try {
@@ -3001,6 +3034,7 @@ export async function exportCanvasVideo({
     return { absT, energy, vocalEnergy };
   };
 
+  const exportSession = createExportRenderSession(clips);
   const renderAt = (outRelT, { fastMode = false, textOnly = false } = {}) => {
     if (introDur > 0 && outRelT < introDur) {
       renderCardSlideFrame({
@@ -3029,9 +3063,10 @@ export async function exportCanvasVideo({
     }
     const { absT, energy, vocalEnergy } = stageInputsAt(outRelT);
     renderStageFrame({
-      ctx: offCtx,
-      width: outWidth,
-      height: outHeight,
+      exportSession,
+      ctx: aiStage.ctx,
+      width: aiStage.width,
+      height: aiStage.height,
       currentTime: absT,
       clips,
       deckMap,
@@ -3045,6 +3080,9 @@ export async function exportCanvasVideo({
       audioLevel: energy,
       vocalAudioLevel: vocalEnergy,
       isExport: true,
+      bpm, // v8.1.6: beatMod 用
+      beatOffset, // v8.1.6: beatMod 用
+      effectSets, // v8.1.7: エフェクトセット
       ...(benchmark?.shadow ? { shadowQuality: benchmark.shadow } : {}), // v6.18.29: ベンチマークの影比較
       
       fastMode,
@@ -3052,6 +3090,7 @@ export async function exportCanvasVideo({
     });
 
     if (aiDebugMode) {
+      if (aiHudBands) offCtx.drawImage(aiStage.canvas, 0, aiHudBands.top);
       renderAiDebugHud({
         ctx: offCtx,
         width: outWidth,
@@ -3068,6 +3107,8 @@ export async function exportCanvasVideo({
         audioData,
         audioLevel: energy,
         textOnly,
+        bands: aiHudBands,
+        stateMark: aiStateMark,
       });
     }
     return offCanvas;
@@ -3154,6 +3195,10 @@ export async function exportCanvasVideo({
       // v8.1.0: ワーカー別レルムへ論理ステージ寸法を渡す。
       stageWidth: getStageSize().width,
       stageHeight: getStageSize().height,
+      // v8.1.6: beatMod 用の拍コンテキストもワーカーへ渡す。
+      bpm,
+      beatOffset,
+      effectSets,
       totalFrames,
       frameInput: (i) => {
         const outRelT = Math.min(totalExportDur, i / targetFps);
@@ -3186,6 +3231,7 @@ export async function exportCanvasVideo({
               hardwareAcceleration: proOpts.hardwareAcceleration, audioCodec: proOpts.audioCodec,
               audioSampleRate: proOpts.audioSampleRate, audioChannels: proOpts.audioChannels,
               aiDebugMode, aiTextOnly, bpm, beatOffset, introOutroConfig, vocalMixConfig, bgmVocalCancel, bgmVolume,
+              ...(aiDebugMode ? { aiStateMark } : {}), // v8.1.10: 印が違えば途中保存も別物
             },
           })
         )
@@ -3338,7 +3384,10 @@ export async function exportCanvasVideo({
   const mimeType = blob.type || (proOpts.container === 'mkv' ? 'video/x-matroska' : proOpts.container === 'webm' ? 'video/webm' : 'video/mp4');
   const ext = mimeType.includes('matroska') ? 'mkv' : mimeType.includes('webm') ? 'webm' : 'mp4';
   const rangeTag = rangeTimeline ? '' : isSubRange ? `_${rangeStart.toFixed(1)}s-${rangeEnd.toFixed(1)}s` : '';
-  const prefix = aiDebugMode ? 'vermilion_ai_sync' : 'vermilion_edit';
+  // v8.1.10: AI確認用動画のファイル名にも状態ハッシュを入れる（vermilion_ai_sync_st-1a2b3c4d.mp4）
+  const prefix = aiDebugMode
+    ? `vermilion_ai_sync${isAiStateMarkLike(aiStateMark) ? `_st-${aiStateMark.hash}` : ''}`
+    : 'vermilion_edit';
   // v7.0.8: bracket the save preparation (object URL + File) with
   // its own sub-milestones — the last un-instrumented step of the
   // export, and the one the caller's download / share hand-off
@@ -3526,9 +3575,11 @@ export async function exportCanvasAnimatedImage({
   aiTextOnly = false,
   bpm = 128,
   beatOffset = 0,
+  effectSets = null, // v8.1.7: プロジェクト定義エフェクトセット
   introOutroConfig = null,
   onProgress,
   signal,
+  aiStateMark = null, // v8.1.10: AI確認用の状態の印
 }) {
   const tStartWall = performance.now();
   const fullDur = Math.max(0.1, Number(audioData?.duration) || 10);
@@ -3552,7 +3603,11 @@ export async function exportCanvasAnimatedImage({
     transparentBg,
   });
 
-  const { format: safeFormat, outWidth, outHeight, targetFps, totalFrames } = plan;
+  const { format: safeFormat, targetFps, totalFrames } = plan;
+  // v8.1.10: AI確認用は上下の帯をステージの外に足す（動画の書き出しと同じ帯）。
+  const animHudBands = aiDebugMode ? computeAiHudBands(plan.outWidth, getStageSize().width) : null;
+  const outWidth = plan.outWidth;
+  const outHeight = animHudBands ? plan.outHeight + animHudBands.top + animHudBands.bottom : plan.outHeight;
 
   // v7.0.9: extract lazily-restored videos before the frame loop.
   await ensureExportVideoFrames(clips, deckMap, rangeStart, rangeEnd, onProgress);
@@ -3568,6 +3623,9 @@ export async function exportCanvasAnimatedImage({
     alpha: Boolean(transparentBg),
     willReadFrequently: true,
   });
+  const animStage = animHudBands
+    ? createAiStageSurface(plan.outWidth, plan.outHeight, transparentBg)
+    : { canvas: offCanvas, ctx: offCtx, width: outWidth, height: outHeight };
 
   let wakeLock = null;
   try {
@@ -3576,6 +3634,7 @@ export async function exportCanvasAnimatedImage({
     }
   } catch (_) {}
 
+  const exportSession = createExportRenderSession(clips);
   const renderFrameIndex = (frameIndex) => {
     const outRelT = Math.min(totalExportDur, frameIndex / targetFps);
     if (introDur > 0 && outRelT < introDur) {
@@ -3607,9 +3666,10 @@ export async function exportCanvasAnimatedImage({
     const absT = Math.min(fullDur, rangeStart + Math.max(0, outRelT - introDur));
     const energy = audioData ? getAudioEnergyAtTime(audioData, absT) : 0;
     renderStageFrame({
-      ctx: offCtx,
-      width: outWidth,
-      height: outHeight,
+      exportSession,
+      ctx: animStage.ctx,
+      width: animStage.width,
+      height: animStage.height,
       currentTime: absT,
       clips,
       deckMap,
@@ -3622,12 +3682,19 @@ export async function exportCanvasAnimatedImage({
       bgConfig,
       audioLevel: energy,
       isExport: true,
+      bpm, // v8.1.6: beatMod 用
+      beatOffset, // v8.1.6: beatMod 用
+      effectSets, // v8.1.7: エフェクトセット
       fastMode: Boolean(aiDebugMode),
       textOnly: Boolean(aiDebugMode && aiTextOnly),
       transparentBg: Boolean(transparentBg),
     });
 
     if (aiDebugMode) {
+      if (animHudBands) {
+        offCtx.clearRect(0, animHudBands.top, outWidth, plan.outHeight);
+        offCtx.drawImage(animStage.canvas, 0, animHudBands.top);
+      }
       renderAiDebugHud({
         ctx: offCtx,
         width: outWidth,
@@ -3644,6 +3711,8 @@ export async function exportCanvasAnimatedImage({
         audioData,
         audioLevel: energy,
         textOnly: Boolean(aiDebugMode && aiTextOnly),
+        bands: animHudBands,
+        stateMark: aiStateMark,
       });
     }
     return offCanvas;
@@ -3664,6 +3733,7 @@ export async function exportCanvasAnimatedImage({
         kind: 'anim', safeFormat, outWidth, outHeight, targetFps, totalFrames, loopCount, gifColors, gifDither, webpQuality,
         transparentBg, bgConfig, mutedLanes, soloLanes, soloGroupIds, rangeStart, rangeEnd, introDur, outroDur,
         introOutroConfig, aiDebugMode, aiTextOnly, bpm, beatOffset,
+        ...(aiDebugMode ? { aiStateMark } : {}), // v8.1.10
       },
     })
   );
@@ -3792,7 +3862,9 @@ export async function exportCanvasAnimatedImage({
   const mimeType = result.blob.type || mimeMap[safeFormat];
   const rangeTag = isSubRange ? `_${rangeStart.toFixed(1)}s-${rangeEnd.toFixed(1)}s` : '';
   const fmtTag = safeFormat === 'apng' ? '_apng' : '';
-  const prefix = aiDebugMode ? 'vermilion_ai_anim' : 'vermilion_anim';
+  const prefix = aiDebugMode
+    ? `vermilion_ai_anim${isAiStateMarkLike(aiStateMark) ? `_st-${aiStateMark.hash}` : ''}`
+    : 'vermilion_anim';
   const safeSuffix = fileNameSuffix ? `_${String(fileNameSuffix).replace(/[\\/:*?"<>|\s]+/g, '_')}` : '';
   const url = URL.createObjectURL(result.blob);
   const file = new File([result.blob], `${prefix}${safeSuffix}${rangeTag}${fmtTag}.${ext}`, { type: mimeType });

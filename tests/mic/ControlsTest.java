@@ -4,6 +4,7 @@ class Trace {static void note(String label){}}
 class SourceSwitch {static int HOLD=0;}
 class Broadcast {
     static Broadcast active;
+    java.lang.ref.WeakReference<MicControl> localMic;
     static final int SCREEN=1, STUDIO=3, SWITCH=4;
     int mode,kind;
     boolean live=true,done,stopped;
@@ -44,6 +45,16 @@ public class ControlsTest {
         control.tap(third);check(!third.mix.mic.wanted() && third.live);
         activity.permission=-1;control.tap(third);control.pause();control.stop();
         activity.permission=0;control.result(third,new int[]{0});control.resume(third);check(!third.mix.mic.wanted());
+        check(MicControl.remote(third,true).equals("service"));
+        check(MicControl.remote(first,true).equals("stale"));
+        Broadcast last=new Broadcast(1);
+        control.resume(last);activity.permission=-1;
+        check(MicControl.remote(last,true).equals("permission"));
+        activity.permission=0;control.pause();
+        check(MicControl.remote(last,true).equals("foreground"));
+        control.resume(last);check(MicControl.remote(last,true).equals("ok") && last.mix.mic.wanted());
+        control.pause();check(MicControl.remote(last,false).equals("ok") && !last.mix.mic.wanted());
+        System.out.println("PASS remote mic permission, stale session, foreground, service, on/off");
         System.out.println("PASS permission declined, late grant, foreground check, stale session, FGS refused, no automatic restart");
     }
 }

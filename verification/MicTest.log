@@ -1,0 +1,5 @@
+PASS 44100 Hz: off -> on, mute, resume, release, denial, retry, loss, 20 cycles, no residual voice
+PASS 48000 Hz: off -> on, mute, resume, release, denial, retry, loss, 20 cycles, no residual voice
+PASS cancelled delayed mic open, 500 nonblocking audio blocks, release exactly once
+PASS remote mic permission, stale session, foreground, service, on/off
+PASS permission declined, late grant, foreground check, stale session, FGS refused, no automatic restart

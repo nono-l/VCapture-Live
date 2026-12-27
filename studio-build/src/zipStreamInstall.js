@@ -32,12 +32,12 @@
 // the v6.20.31 tests confirm this against the real project fixture.)
 // ---------------------------------------------------------------------------
 
-import { createCrc32Counter } from './zipEntries.js?ver=8.1.1';
+import { createCrc32Counter } from './zipEntries.js?ver=8.2.0';
 import {
   createInstalledEntryStore,
   putInstalledZipEntry,
   deleteInstalledZipEntries,
-} from './autoSaveDb.js?ver=8.1.1';
+} from './autoSaveDb.js?ver=8.2.0';
 
 const LOCAL_SIG = 0x04034b50;
 const CENTRAL_SIG = 0x02014b50;

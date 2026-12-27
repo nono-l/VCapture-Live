@@ -17,8 +17,21 @@ if os.getenv("CHROMIUM_PATH"):
     page=browser.new_page(viewport={"width":375,"height":800},is_mobile=True)
     page.on("pageerror",lambda e:print(str(e)[:100]))
     page.goto(url)
-    page.locator('button').click(timeout=9000)
-    page.wait_for_timeout(3200)
+    page.locator('#watch').click(timeout=9000)
+    page.locator("#msg").filter(has_text="テスト再生中").wait_for(timeout=7000)
+    page.wait_for_timeout(400)
+    start=page.evaluate("document.querySelector('video').currentTime")
+    sample=os.urandom(2097152)
+    page.locator('#file').set_input_files({'name':'動画デモ.zip','mimeType':'application/zip','buffer':sample})
+    page.locator('#send').click()
+    page.locator("#transfer").filter(has_text="保存完了").wait_for(timeout=6500)
+    dest=Path(Path('destination').read_text())/'動画デモ.zip'
+    assert dest.read_bytes()==sample
+    assert page.evaluate("document.querySelector('video').currentTime")>start
+    print("PASS concurrent playback and 2 MiB file transfer")
+    dest.unlink()
+    dest.parent.rmdir()
+    page.wait_for_timeout(650)
     print("Browser",page.locator('#msg').inner_text(),page.locator('#play').inner_text(),page.evaluate("document.querySelector('video').currentTime"))
     assert page.evaluate("document.querySelector('video').currentTime")>0
     page.screenshot(path="view.png")

@@ -11,6 +11,8 @@ final class LiveMic {
     interface Factory {Source open()throws Exception;}
     enum State {OFF,STARTING,ON,MUTED,STOPPING,FAILED}
     private volatile State state;
+    private int version;
+    synchronized int revision(){return version;}
     private volatile Runnable listener;
     private Factory factory;
     private Thread worker;
@@ -44,7 +46,7 @@ final class LiveMic {
     }
     void listen(Runnable callback){listener=callback;}
     private void change(State next){
-        state=next;
+        state=next;version++;
         Runnable r=listener;if(r!=null)r.run();
     }
     private void discard(){head=size=0;epoch++;Arrays.fill(ring,(short)0);}

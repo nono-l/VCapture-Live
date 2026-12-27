@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import htm from 'htm';
-import { Icons } from './icons.js?ver=8.1.1';
+import { Icons } from './icons.js?ver=8.2.0';
 import {
   STAGE_WIDTH,
   STAGE_HEIGHT,
@@ -14,11 +14,13 @@ import {
   evaluateClipTransform,
   getTextBitmapCacheStats,
   getDownscaleCacheStats,
-} from './renderer.js?ver=8.1.1';
-import { getAudioEnergyAtTime, renderStyledTextToContext, ensureAudioBuffer, ensureMainAudioBuffer, decodeMainSegmentWindow, ensureVideoFrames, isVideoFramesPending } from './audio.js?ver=8.1.1';
-import { getMainSegments } from './mainSegments.js?ver=8.1.1';
-import { collectStillAssetIds } from './stillsModel.js?ver=8.1.1';
-import { mergeTimeRanges, usageVideoFileStem } from './projectSplit.js?ver=8.1.1';
+} from './renderer.js?ver=8.2.0';
+import { getAudioEnergyAtTime, renderStyledTextToContext, ensureAudioBuffer, ensureMainAudioBuffer, decodeMainSegmentWindow, ensureVideoFrames, isVideoFramesPending, getDeckItemCanvas } from './audio.js?ver=8.2.0';
+import { ensureAudioContextRunning } from './audioSession.js?ver=8.2.0';
+import { collectTimelineAssetIds } from './projectRelay.js?ver=8.2.0';
+import { getMainSegments } from './mainSegments.js?ver=8.2.0';
+import { collectStillAssetIds } from './stillsModel.js?ver=8.2.0';
+import { mergeTimeRanges, usageVideoFileStem } from './projectSplit.js?ver=8.2.0';
 
 const html = htm.bind(React.createElement);
 
@@ -269,6 +271,8 @@ export function AssetManagerModal({
           const b = s?.audioBuffer;
           if (b) pcmBytes += (b.length || 0) * (b.numberOfChannels || 0) * 4;
         }
+        const whole = audioData?._wholeTrackBuffer; // v8.1.12: 全体デコードの分も数える
+        if (whole) pcmBytes += (whole.length || 0) * (whole.numberOfChannels || 0) * 4;
       }
       return formatModalLoadStats({
         textBitmap: getTextBitmapCacheStats(),
@@ -399,6 +403,11 @@ export function AssetManagerModal({
   // 件数・フィルタ・削除本体（app.js handleDeleteUnusedAssets）で
   // 同じ判定を使う。
   const stillUsedIds = useMemo(() => collectStillAssetIds(stills), [stills]);
+  // v8.1.12: 表情の差分（assetSwaps）・リグの表情登録・自動まばたき・自動口パクだけで
+  // 使う絵も「使用中」。usageMap は assetId の配置だけを数えるので、別に集める。
+  const timelineAssetIds = useMemo(() => collectTimelineAssetIds(clips), [clips]);
+  const isAssetInUse = (id) =>
+    (usageMap.get(id)?.length || 0) > 0 || timelineAssetIds.has(String(id)) || stillUsedIds.has(id);
 
   const countsByType = useMemo(() => {
     let image = 0;
@@ -413,10 +422,10 @@ export function AssetManagerModal({
       else if (d.isText) text++;
       else if (d.isShape) shape++;
       else image++;
-      if (!d.isInline && (usageMap.get(d.id)?.length || 0) === 0 && !stillUsedIds.has(d.id)) unused++;
+      if (!d.isInline && !isAssetInUse(d.id)) unused++;
     });
     return { all: unifiedCatalog.length, image, video, audio, text, shape, unused };
-  }, [unifiedCatalog, usageMap, stillUsedIds]);
+  }, [unifiedCatalog, usageMap, stillUsedIds, timelineAssetIds]);
 
   const filteredDeck = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -430,7 +439,7 @@ export function AssetManagerModal({
       if (typeFilter === 'text' && !d.isText) return false;
       if (typeFilter === 'shape' && !d.isShape) return false;
       if (typeFilter === 'image' && (d.isVideo || d.isAudio || d.isText || d.isShape)) return false;
-      if (typeFilter === 'unused' && (d.isInline || (usageMap.get(d.id)?.length || 0) > 0 || stillUsedIds.has(d.id))) return false;
+      if (typeFilter === 'unused' && (d.isInline || isAssetInUse(d.id))) return false;
       if (q) {
         const nameMatch = String(d.name || '').toLowerCase().includes(q);
         const textMatch = String(d.fullText || d.textStyle?.text || '').toLowerCase().includes(q);
@@ -442,7 +451,7 @@ export function AssetManagerModal({
       }
       return true;
     });
-  }, [unifiedCatalog, search, typeFilter, groupFilterId, assetGroups, usageMap, groupNames, stillUsedIds]);
+  }, [unifiedCatalog, search, typeFilter, groupFilterId, assetGroups, usageMap, groupNames, stillUsedIds, timelineAssetIds]);
 
   const selectedAsset = useMemo(() => {
     if (selectedAssetId && catalogMap[selectedAssetId]) return catalogMap[selectedAssetId];
@@ -461,7 +470,8 @@ export function AssetManagerModal({
   // selection even in the usage tab where the <img> is not shown.
   // Now: above the early return, keyed on the canvas itself, and
   // only encoded while the single-asset tab actually shows it.
-  const selectedAssetCanvas = selectedAsset?.canvas || null;
+  // v8.1.12: 文字素材は表示するときだけカードを描き起こす
+  const selectedAssetCanvas = selectedAsset?.canvas || (isOpen && previewTab === 'asset' && !selectedAsset?.isInline ? getDeckItemCanvas(selectedAsset) : null);
   const selectedAssetThumbUrl = selectedAsset?.thumbUrl || '';
   const selectedAssetDataUrl = useMemo(() => {
     if (!isOpen || previewTab !== 'asset') return '';
@@ -855,9 +865,8 @@ export function AssetManagerModal({
     if (!actxRef.current) {
       actxRef.current = new (window.AudioContext || window.webkitAudioContext)();
     }
-    if (actxRef.current.state === 'suspended') {
-      await actxRef.current.resume();
-    }
+    // v8.1.13: 着信後の 'interrupted' でも resume し、宣言も置き直す。
+    await ensureAudioContextRunning(actxRef.current);
     return actxRef.current;
   };
 
@@ -1834,7 +1843,9 @@ export function AssetManagerModal({
                     ${selectedUsages.length === 0
                       ? html`
                           <div className="p-3 rounded-lg bg-zinc-900/70 border border-zinc-800 text-center text-[11px] text-zinc-400">
-                            ${selectedAsset && stillUsedIds.has(selectedAsset.id)
+                            ${selectedAsset && timelineAssetIds.has(String(selectedAsset.id))
+                              ? 'このアセットは表情の切り替え（差分・まばたき・口パク）で使われています'
+                              : selectedAsset && stillUsedIds.has(selectedAsset.id)
                               ? 'このアセットはタイムラインでは使われていませんが、サムネイル作成で使われています'
                               : 'このアセットは現在タイムライン上で使われていません（未使用）'}
                           </div>
@@ -2119,10 +2130,12 @@ export function AssetManagerModal({
                               type="button"
                               disabled=${deck.length <= 1}
                               onClick=${() => {
-                                if (selectedUsages.length > 0 || stillUsedIds.has(selectedAsset.id)) {
+                                if (isAssetInUse(selectedAsset.id)) {
                                   const where = [
                                     selectedUsages.length > 0
                                       ? `タイムライン上で ${selectedUsages.length} 箇所`
+                                      : timelineAssetIds.has(String(selectedAsset.id))
+                                      ? '表情の切り替えで'
                                       : '',
                                     stillUsedIds.has(selectedAsset.id) ? 'サムネイル作成で' : '',
                                   ]

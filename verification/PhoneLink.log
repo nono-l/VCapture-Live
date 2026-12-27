@@ -1,0 +1,3 @@
+PASS all required receiver symbols available arm64-v8a
+PASS all required receiver symbols available armeabi-v7a
+PASS all required receiver symbols available x86_64

@@ -23,7 +23,8 @@ final class SwitchPanel {
     private final boolean multi;
     private boolean waiting,editing;
     private int generation;
-    private final Button[] keys=new Button[4];
+    private final Button[] keys=new Button[5];
+    private MirrorDialog pairing;
     private final TextureView monitor;
     private Surface surface;
     private Broadcast job,request;
@@ -37,8 +38,9 @@ final class SwitchPanel {
         button(HOLD,"待機",this::hold);
         button(VIDEO,"動画",this::choose);
         button(SCREEN,"画面共有",this::screen);
+        button(IPHONE,"iPhone",this::phone);
         button(STUDIO,"STUDIO",this::studio);
-        if(!multi){keys[VIDEO].setVisibility(View.GONE);keys[SCREEN].setVisibility(View.GONE);}
+        if(!multi){keys[IPHONE].setVisibility(View.GONE);keys[VIDEO].setVisibility(View.GONE);keys[SCREEN].setVisibility(View.GONE);}
         preview=new LinearLayout(host);preview.setGravity(Gravity.CENTER_VERTICAL);
         page.addView(preview,-1,dp(62));
         monitor=new TextureView(host);preview.addView(monitor,dp(102),dp(58));
@@ -67,11 +69,15 @@ final class SwitchPanel {
     }
     private int dp(int n){return (int)(n*host.getResources().getDisplayMetrics().density+.5f);}
     private void button(int kind,String label,Runnable callback){
-        Button key=new Button(host);keys[kind]=key;key.setPadding(0,0,0,0);key.setTextSize(13);key.setText(label);
+        Button key=new Button(host);keys[kind]=key;key.setPadding(0,0,0,0);key.setAllCaps(false);key.setSingleLine();key.setAutoSizeTextTypeUniformWithConfiguration(9,13,1,android.util.TypedValue.COMPLEX_UNIT_SP);key.setText(label);
         key.setOnClickListener(v->{if(job!=null && !job.done && !job.show.stopped)callback.run();});
         bar.addView(key,new LinearLayout.LayoutParams(0,-1,1));
     }
+    private void stopPairing(){
+        if(pairing!=null){pairing.cancel();pairing=null;}
+    }
     void bind(Broadcast next){
+        stopPairing();
         if(job!=null){
             job.preview=null;
             if(!host.rendererGone)web.evaluateJavascript("window.vcDismissProject && vcDismissProject()",null);
@@ -88,6 +94,7 @@ final class SwitchPanel {
     }
     void update(){
         if(job==null)return;
+        if(pairing!=null && !pairing.update())pairing=null;
         SwitchDesk desk=job.desk;
         int kind=desk.route.live();
         if(desk.route.current().kind!=STUDIO && host.feed!=null)host.detach();
@@ -102,8 +109,10 @@ final class SwitchPanel {
             status.setText(waiting?"準備中に切替中…":StandbyCard.LABELS[desk.card]+(job.mix.mic.sending()?" ・ マイク入":"")+"\n確認後「作品を映す」");
             return;
         }
+        Object selected=desk.route.current().input;
+        String sound=selected instanceof MirrorSession?((MirrorSession)selected).audio.status(System.nanoTime()):"";
         String bottom=kind==HOLD?StandbyCard.LABELS[desk.card]+(desk.melody?"　♫ ON":"　♫ OFF"):
-            kind==SCREEN?"共有をやめるには「待機」へ":kind==VIDEO?"繰り返し再生 ・ 動画で変更":"作品プレビューのみ";
+            kind==IPHONE?sound+" ・ 再タップで調整":kind==SCREEN?"共有をやめるには「待機」へ":kind==VIDEO?"繰り返し再生 ・ 動画で変更":"作品プレビューのみ";
         status.setText(desk.status()+"\n"+bottom);
     }
     private void select(int kind,Object value){
@@ -202,6 +211,44 @@ final class SwitchPanel {
     private void publishStudio(){
             select(STUDIO,new StudioFeed(web,job.width,job.height,job.encoding.fps,job.program,job.rehearsal && job.lan==null,host.cache));
     }
+    private void phoneSound(MirrorSession m){
+        MirrorPcm audio=m.audio;
+        LinearLayout box=new LinearLayout(host);box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22),dp(8),dp(22),dp(12));
+        CheckBox send=new CheckBox(host);send.setText("iPhone の音声を配信する");
+        send.setChecked(audio.enabled());box.addView(send);
+        TextView label=new TextView(host);box.addView(label);
+        SeekBar level=new SeekBar(host);level.setMax(100);level.setProgress(audio.level());
+        box.addView(level,-1,dp(52));
+        TextView note=new TextView(host);note.setText("変更はすぐ反映されます。解説マイクの設定は変わりません。「待機」でミラーリングを終了します。");
+        box.addView(note);
+        Runnable sync=()->{
+            label.setText("配信音量　"+audio.level()+"%");
+            level.setEnabled(audio.enabled());
+        };
+        sync.run();
+        send.setOnCheckedChangeListener((v,on)->{audio.enable(on);sync.run();});
+        level.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar b,int value,boolean user){if(user){audio.level(value);sync.run();}}
+            public void onStartTrackingTouch(SeekBar b){}
+            public void onStopTrackingTouch(SeekBar b){}
+        });
+        ScrollView sc=new ScrollView(host);sc.addView(box);
+        new AlertDialog.Builder(host).setTitle("iPhone の音声").setView(sc).setPositiveButton("閉じる",null).show();
+    }
+    private void phone(){
+        Pick<Object> pick=job.desk.route.current();
+        if(pick.kind==IPHONE){
+            if(job.desk.route.active(pick))phoneSound((MirrorSession)pick.input);
+            return;
+        }
+        // Stop Android projection before a pairing code could be displayed.
+        if(job.desk.route.current().kind==SCREEN)select(HOLD,null);
+        boolean portrait=job.height>job.width;
+        MirrorSession m=new MirrorSession(portrait?720:1280,portrait?1280:720);
+        select(IPHONE,m);
+        pairing=new MirrorDialog(host,job,m);
+    }
     private void screen(){
         if(job.desk.route.current().kind==SCREEN){host.toast("共有を終了するには「待機」を選択してください");return;}
         CheckBox sound=new CheckBox(host);sound.setText("他のアプリの再生音も配信する");
@@ -243,6 +290,7 @@ final class SwitchPanel {
         SwitchService.project(job,data,fit[0],fit[1],audio);
     }
     void stop(){
+        stopPairing();
         if(job!=null && job.desk.route.current().kind==STUDIO)select(HOLD,null);
     }
     boolean allowsFiles(){

@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import htm from 'htm';
-import { Icons } from './icons.js?ver=8.1.1';
-import { guardDelete } from './deleteGuard.js?ver=8.1.1';
+import { Icons } from './icons.js?ver=8.2.0';
+import { guardDelete } from './deleteGuard.js?ver=8.2.0';
 
 const html = htm.bind(React.createElement);
 

@@ -16,8 +16,8 @@
  * 自動縮小）に従う。フラグの無い既存レイヤーは従来描画と一致する。
  */
 
-import { fitRect, frameChildRect, planTextLayout } from './stillsModel.js?ver=8.1.1';
-import { resolveFontFamily } from './audio.js?ver=8.1.1';
+import { fitRect, frameChildRect, planTextLayout } from './stillsModel.js?ver=8.2.0';
+import { resolveFontFamily } from './audio.js?ver=8.2.0';
 
 function drawPlaceholder(ctx, w, h, label) {
   ctx.save();

@@ -1,11 +1,11 @@
 # Note
 
-V Capture Live 0.8.6 のソース一式と APK を収録しています。
+V Capture Live 0.8.15（versionCode 28）のソース一式です。0.8.6 の履歴の上に更新しています。
 
-- ソースはリポジトリ直下（`app/`、`studio-build/`、`tests/`、`build.sh` など）
-- インストール用 APK: [`apk/VCapture-v0.8.6.apk`](apk/VCapture-v0.8.6.apk)
-- 使い方は [README.md](README.md)
+- ソースはリポジトリ直下（`app/`、`mirror/`、`studio-build/`、`tests/`、`build.sh` など）
+- 検証ログは [`verification/`](verification/)
+- 引き継ぎメモは [HANDOFF-ja.txt](HANDOFF-ja.txt)、使い方は [README.md](README.md)
 
-署名鍵（`*.jks` / `*.p12`）とパスワードは含めていません。`signing.sha256` は証明書のハッシュのみです。
+この handoff に APK は含まれていません。署名鍵（`*.jks` / `*.p12`）とパスワードも含まれていません。`signing.sha256` は証明書のハッシュのみです。
 
-Uploaded 2026-12-22.
+Uploaded 2026-12-27.

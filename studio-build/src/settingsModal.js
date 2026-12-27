@@ -1,10 +1,11 @@
+import { SampleSources } from './sampleSources.js';
 /**
  * v6.18.0: 設定画面（全般・自動保存・プレビュー）
  * 設定値はブラウザ（localStorage）に保存され、プロジェクトZIPには含まれない。
  */
 import React from 'react';
 import htm from 'htm';
-import { Icons } from './icons.js?ver=8.1.1';
+import { Icons } from './icons.js?ver=8.2.0';
 import {
   appSettings,
   useAppSettings,
@@ -13,7 +14,7 @@ import {
   PREVIEW_FPS_OPTIONS,
   AUTOSAVE_DELAY_OPTIONS,
   HEADER_BUTTON_DEFS,
-} from './appSettings.js?ver=8.1.1';
+} from './appSettings.js?ver=8.2.0';
 
 const html = htm.bind(React.createElement);
 
@@ -103,6 +104,7 @@ export function SettingsModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
+          <${SampleSources} />
           <${Section} title="全般">
             <${Row} label="言語 / Language">
               <select
@@ -203,14 +205,14 @@ export function SettingsModal({
             <//>
           <//>
 
-          <${Section} title="MIDI音源バンク" desc="MIDIの再生音を作るサウンドフォントと、MIDIステージの背景画は、この端末の中に保存します。プロジェクトZIPには含まれないため、別の端末で開いたらその端末で登録してください">
+          <${Section} title="MIDI音源バンク" desc="MIDIの再生音を作るサウンドフォントと、MIDIステージの背景画は、端末内に登録するとこの端末の中に保存します。サーバーやバーミリオンハブに置かれている環境では自動で取得されます。プロジェクトZIPには含まれないため、別の端末で開いたらその端末で登録してください">
             <${Row}
               label="音源バンク (.sf2)"
               hint=${!midiBankStatus
                 ? '確認中...'
                 : midiBankStatus.bank?.registered
                   ? `登録済み: ${midiBankStatus.bank.name || ''} (${((midiBankStatus.bank.size || 0) / (1024 * 1024)).toFixed(1)} MB)`
-                  : '未登録（サーバーに音源がある環境では自動取得されます）'}
+                  : '未登録（サーバー／ハブに音源がある環境では自動取得されます）'}
             >
               <button
                 onClick=${onPickMidiBank}
@@ -231,7 +233,7 @@ export function SettingsModal({
                 ? '確認中...'
                 : midiBankStatus.bg?.registered
                   ? `登録済み: ${midiBankStatus.bg.name || ''} (${((midiBankStatus.bg.size || 0) / (1024 * 1024)).toFixed(1)} MB)`
-                  : '未登録（背景なしで表示されます）'}
+                  : '未登録（サーバー／ハブに背景画がある環境では自動取得されます）'}
             >
               <button
                 onClick=${onPickMidiBg}

@@ -1,13 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import htm from 'htm';
-import { formatClock } from './exportProgress.js?ver=8.1.1';
-import { Icons } from './icons.js?ver=8.1.1';
+import { formatClock } from './exportProgress.js?ver=8.2.0';
+import { Icons } from './icons.js?ver=8.2.0';
 import {
   ANIMATED_IMAGE_FORMATS,
   computeAnimatedImagePlan,
   detectNativeWebpEncodeSupport,
-} from './exporter.js?ver=8.1.1';
-import { getStageSize } from './renderer.js?ver=8.1.1';
+} from './exporter.js?ver=8.2.0';
+import { getStageSize } from './renderer.js?ver=8.2.0';
 
 const html = htm.bind(React.createElement);
 

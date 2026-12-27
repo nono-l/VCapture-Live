@@ -60,15 +60,16 @@ import {
   rotationFromPointer,
   stillExportSize,
   stillPreviewScale,
-} from './stillsModel.js?ver=8.1.1';
-import { drawStill } from './stillsRender.js?ver=8.1.1';
+} from './stillsModel.js?ver=8.2.0';
+import { drawStill } from './stillsRender.js?ver=8.2.0';
+import { getDeckItemCanvas, isTextCardItem, TEXT_CARD_WIDTH, TEXT_CARD_HEIGHT } from './audio.js?ver=8.2.0';
 import {
   padGridInitialWindow,
   padGridWindowForVisible,
   padGridWindowNeedsShift,
   padGridIndexMounted,
-} from './padGridWindow.js?ver=8.1.1';
-import { guardDelete, DeleteModeSwitch } from './deleteGuard.js?ver=8.1.1';
+} from './padGridWindow.js?ver=8.2.0';
+import { guardDelete, DeleteModeSwitch } from './deleteGuard.js?ver=8.2.0';
 
 const html = htm.bind(React.createElement);
 
@@ -278,8 +279,9 @@ export function StillImageModal({
       if (!assetId) return null;
       const asset = deckMap.get(assetId);
       if (!asset) return { source: null, width: 0, height: 0, label: '素材が見つかりません' };
-      if (asset.canvas) {
-        return { source: asset.canvas, width: asset.canvas.width, height: asset.canvas.height, label: asset.name };
+      const canvas = getDeckItemCanvas(asset); // v8.1.12: 文字素材はここで描き起こす
+      if (canvas) {
+        return { source: canvas, width: canvas.width, height: canvas.height, label: asset.name };
       }
       if (asset.thumbUrl) {
         let img = thumbImgCacheRef.current.get(assetId);
@@ -466,7 +468,12 @@ export function StillImageModal({
   const handlePickAsset = (asset) => {
     if (!still || !picker) return;
     if (picker.mode === 'image-add') {
-      const layer = createImageLayer(still, asset, asset.canvas?.width || 0, asset.canvas?.height || 0);
+      const layer = createImageLayer(
+        still,
+        asset,
+        asset.canvas?.width || (isTextCardItem(asset) ? TEXT_CARD_WIDTH : 0),
+        asset.canvas?.height || (isTextCardItem(asset) ? TEXT_CARD_HEIGHT : 0)
+      );
       commit(addStillLayer(viewStills, still.id, layer));
       setSelectedLayerId(layer.id);
     } else if (picker.mode === 'image-replace' && picker.layerId) {

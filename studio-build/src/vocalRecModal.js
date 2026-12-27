@@ -1,23 +1,24 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import htm from 'htm';
-import { Icons } from './icons.js?ver=8.1.1';
-import { guardDelete } from './deleteGuard.js?ver=8.1.1';
-import { STAGE_WIDTH, STAGE_HEIGHT, renderStageFrame } from './renderer.js?ver=8.1.1';
-import { getAudioEnergyAtTime, ensureMainAudioBuffer, decodeMainSegmentWindow } from './audio.js?ver=8.1.1';
-import { getMainSegments } from './mainSegments.js?ver=8.1.1';
+import { Icons } from './icons.js?ver=8.2.0';
+import { guardDelete } from './deleteGuard.js?ver=8.2.0';
+import { STAGE_WIDTH, STAGE_HEIGHT, renderStageFrame } from './renderer.js?ver=8.2.0';
+import { getAudioEnergyAtTime, ensureMainAudioBuffer, decodeMainSegmentWindow } from './audio.js?ver=8.2.0';
+import { ensureAudioContextRunning, declareRecordAudioSession } from './audioSession.js?ver=8.2.0';
+import { getMainSegments } from './mainSegments.js?ver=8.2.0';
 import {
   VOCAL_MIX_PRESETS,
   getVocalMixPreset,
   buildVocalEffectChain,
   buildBgmVocalCancelChain,
   buildAlignedSectionVocalBuffer,
-} from './vocalMix.js?ver=8.1.1';
+} from './vocalMix.js?ver=8.2.0';
 import {
   MAX_SCROLL_TEXT_CHARS,
   INTRO_OUTRO_THEMES,
   renderCardSlideFrame,
   estimateScrollDuration,
-} from './introOutro.js?ver=8.1.1';
+} from './introOutro.js?ver=8.2.0';
 
 const html = htm.bind(React.createElement);
 
@@ -239,13 +240,13 @@ export function VocalRecModal({
 
   if (!isOpen) return null;
 
-  const ensureAudioCtx = async () => {
+  const ensureAudioCtx = async (sessionType = 'playback') => {
     if (!actxRef.current) {
       actxRef.current = new (window.AudioContext || window.webkitAudioContext)();
     }
-    if (actxRef.current.state === 'suspended') {
-      await actxRef.current.resume();
-    }
+    // v8.1.13: 着信後の 'interrupted' でも resume し、宣言も置き直す。
+    // 録音中は 'play-and-record'（'playback' 宣言のままだとマイクが拒否される）。
+    await ensureAudioContextRunning(actxRef.current, { sessionType });
     return actxRef.current;
   };
 
@@ -329,7 +330,7 @@ export function VocalRecModal({
       if (mediaStreamRef.current === stream) mediaStreamRef.current = null;
       return;
     }
-    const actx = await ensureAudioCtx();
+    const actx = await ensureAudioCtx('play-and-record');
     const mimeType = pickRecorderMimeType();
     const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
     recChunksRef.current = [];
@@ -492,6 +493,9 @@ export function VocalRecModal({
       return;
     }
 
+    // v8.1.13: 再生用の 'playback' 宣言が残っているとマイク取得が
+    // 拒否されるため、取得前に録音用の宣言へ置き直す。
+    declareRecordAudioSession();
     let stream;
     try {
       // Request clean musical vocal capture (disable aggressive voice-call echo cancellation if allowed)

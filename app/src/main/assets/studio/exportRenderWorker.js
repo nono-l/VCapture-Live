@@ -1,4 +1,4 @@
-// src/zipEntries.js?ver=8.1.1
+// src/zipEntries.js?ver=8.2.0
 var CRC_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -9,10 +9,361 @@ var CRC_TABLE = (() => {
   return table;
 })();
 
-// src/nocturneCore.js?ver=8.1.1
+// src/effectSets.js?ver=8.2.0
+var EFFECT_SET_NAME_MAX = 80;
+var EFFECT_SET_MAX_EFFECTS = 24;
+var numParam = (key, label, min, max, defaultValue, step = 1, extra = {}) => ({
+  key,
+  label,
+  kind: "number",
+  min,
+  max,
+  step,
+  default: defaultValue,
+  ...extra
+});
+var colorParam = (key, label, defaultValue, extra = {}) => ({
+  key,
+  label,
+  kind: "color",
+  default: defaultValue,
+  ...extra
+});
+var EFFECT_TYPE_DEFS = {
+  letterSpacing: {
+    label: "\u5B57\u9593",
+    group: "text",
+    kinds: ["text"],
+    description: "\u5B57\u9593\uFF08\u914D\u7F6E\uFF09",
+    fields: [numParam("value", "\u5B57\u9593", -20, 60, 0, 1, { unit: "px" })]
+  },
+  weightBoost: {
+    label: "\u592A\u3089\u305B",
+    group: "text",
+    kinds: ["text"],
+    description: "\u8DDD\u96E2\u5834\u3067\u5B57\u3092\u592A\u3089\u305B\u308B",
+    fields: [numParam("amount", "\u592A\u3089\u305B\u91CF", 0, 100, 0)]
+  },
+  dilate: {
+    label: "\u30A2\u30EB\u30D5\u30A1\u81A8\u5F35",
+    group: "raster",
+    kinds: ["image", "video"],
+    description: "\u30A2\u30EB\u30D5\u30A1\u3092\u81A8\u3089\u307E\u305B\u308B\uFF08color \u7701\u7565\u6642\u306F\u7E01\u306E\u8272\u3092\u4F38\u3070\u3059\uFF09",
+    fields: [
+      numParam("amount", "\u81A8\u5F35\u91CF", 0, 48, 8, 1, { unit: "px" }),
+      colorParam("color", "\u81A8\u5F35\u8272\uFF08\u4EFB\u610F\uFF09", "", { optional: true })
+    ]
+  },
+  halftone: {
+    label: "\u7DB2\u70B9",
+    group: "common",
+    kinds: ["text", "image", "video"],
+    description: "\u5857\u308A\uFF0F\u7D75\u306E\u5185\u5074\u3060\u3051\u306B\u30C9\u30C3\u30C8\u683C\u5B50\u306E\u6697\u307F",
+    fields: [numParam("scale", "\u7DB2\u70B9\u306E\u9593\u9694", 3, 40, 8, 1, { unit: "px" })]
+  },
+  outline: {
+    label: "\u7E01\u53D6\u308A",
+    group: "common",
+    kinds: ["text", "image", "video"],
+    description: "\u30DE\u30B9\u30AF\u5916\u5074\u306E\u7E01\u53D6\u308A",
+    fields: [numParam("width", "\u592A\u3055", 0, 48, 8, 1, { unit: "px" }), colorParam("color", "\u8272", "#09090b")]
+  },
+  outline2: {
+    label: "\u4E8C\u91CD\u7E01\u53D6\u308A",
+    group: "common",
+    kinds: ["text", "image", "video"],
+    description: "\u7E01\u53D6\u308A\u306E\u3055\u3089\u306B\u5916\u5074\u306E\u4E8C\u91CD\u7E01\u53D6\u308A",
+    fields: [numParam("width", "\u592A\u3055", 0, 48, 6, 1, { unit: "px" }), colorParam("color", "\u8272", "#ffffff")]
+  },
+  shadow: {
+    label: "\u30CF\u30FC\u30C9\u30B7\u30E3\u30C9\u30A6",
+    group: "common",
+    kinds: ["text", "image", "video"],
+    description: "\u307C\u304B\u3055\u306A\u3044\u30CF\u30FC\u30C9\u30B7\u30E3\u30C9\u30A6",
+    fields: [
+      numParam("dx", "\u305A\u3089\u3057 X", -256, 256, 8, 1, { unit: "px" }),
+      numParam("dy", "\u305A\u3089\u3057 Y", -256, 256, 8, 1, { unit: "px" }),
+      colorParam("color", "\u8272", "rgba(0,0,0,0.55)")
+    ]
+  },
+  grayscale: { label: "\u30B0\u30EC\u30FC\u30B9\u30B1\u30FC\u30EB", group: "raster", kinds: ["image", "video"], description: "\u30B0\u30EC\u30FC\u30B9\u30B1\u30FC\u30EB", fields: [numParam("amount", "\u5F37\u3055", 0, 100, 100)] },
+  sepia: { label: "\u30BB\u30D4\u30A2", group: "raster", kinds: ["image", "video"], description: "\u30BB\u30D4\u30A2", fields: [numParam("amount", "\u5F37\u3055", 0, 100, 100)] },
+  invert: { label: "\u8272\u53CD\u8EE2", group: "raster", kinds: ["image", "video"], description: "\u8272\u53CD\u8EE2", fields: [numParam("amount", "\u5F37\u3055", 0, 100, 100)] },
+  temperature: { label: "\u8272\u6E29\u5EA6", group: "raster", kinds: ["image", "video"], description: "\u8272\u6E29\u5EA6", fields: [numParam("amount", "\u8272\u6E29\u5EA6", -100, 100, 40)] },
+  vignette: { label: "\u5468\u8FBA\u6E1B\u5149", group: "raster", kinds: ["image", "video"], description: "\u5468\u8FBA\u6E1B\u5149", fields: [numParam("amount", "\u5F37\u3055", 0, 100, 60)] },
+  pixelate: { label: "\u30D4\u30AF\u30BB\u30EC\u30FC\u30C8", group: "raster", kinds: ["image", "video"], description: "\u30D4\u30AF\u30BB\u30EC\u30FC\u30C8", fields: [numParam("amount", "\u7C97\u3055", 0, 40, 8, 1, { unit: "px" })] },
+  glow: { label: "\u30B0\u30ED\u30FC", group: "raster", kinds: ["image", "video"], description: "\u30B0\u30ED\u30FC", fields: [numParam("amount", "\u5F37\u3055", 0, 100, 60)] },
+  posterize: {
+    label: "\u968E\u8ABF\u524A\u6E1B",
+    group: "raster",
+    kinds: ["image", "video"],
+    description: "\u968E\u8ABF\u524A\u6E1B",
+    fields: [numParam("levels", "\u968E\u8ABF\u6570", 2, 16, 6, 1, { integer: true, aliases: ["amount"] })]
+  },
+  grain: { label: "\u30B0\u30EC\u30A4\u30F3", group: "raster", kinds: ["image", "video"], description: "\u6C7A\u5B9A\u7684\u30B0\u30EC\u30A4\u30F3", fields: [numParam("amount", "\u5F37\u3055", 0, 100, 35)] },
+  blur: { label: "\u307C\u304B\u3057", group: "raster", kinds: ["image", "video"], description: "\u307C\u304B\u3057", fields: [numParam("amount", "\u307C\u304B\u3057\u91CF", 0, 40, 6, 1, { unit: "px" })] },
+  silhouette: {
+    label: "\u30B7\u30EB\u30A8\u30C3\u30C8\u5316",
+    group: "raster",
+    kinds: ["image", "video"],
+    description: "\u30B7\u30EB\u30A8\u30C3\u30C8\u5316",
+    fields: [
+      colorParam("color", "\u8272", "#000000"),
+      numParam("strength", "\u5F37\u3055", 0, 100, 100, 1, { aliases: ["amount"] })
+    ]
+  },
+  jellyWobble: {
+    label: "\u30BC\u30EA\u30FC\u4F38\u7E2E",
+    group: "deform",
+    kinds: ["text", "image", "video"],
+    description: "\u30BC\u30EA\u30FC\u72B6\u306E\u4F38\u7E2E\uFF08scaleX/scaleY \u9006\u4F4D\u76F8\uFF09",
+    fields: [
+      numParam("amplitude", "\u632F\u5E45", 0, 40, 12),
+      numParam("frequency", "\u901F\u3055", 0, 8, 1.6, 0.1),
+      { key: "beatSync", label: "\u62CD\u306B\u540C\u671F", kind: "boolean", default: false, optional: true }
+    ]
+  },
+  wave: {
+    label: "\u6CE2\u6253\u3061",
+    group: "deform",
+    kinds: ["text", "image", "video"],
+    description: "\u6A2A\u5E2F\u3054\u3068\u306E\u6B63\u5F26\u6CE2\u305A\u308C",
+    fields: [
+      numParam("amplitude", "\u632F\u5E45", 0, 80, 6, 1, { unit: "px" }),
+      numParam("wavelength", "\u6CE2\u9577", 16, 800, 90, 1, { unit: "px" }),
+      numParam("speed", "\u901F\u3055", -4, 4, 1, 0.1)
+    ]
+  }
+};
+function effectParamsText(fields2) {
+  return fields2.map((f) => {
+    if (f.kind === "number") return `${f.key}: ${f.min}..${f.max}`;
+    if (f.kind === "boolean") return `${f.key}?: boolean`;
+    return `${f.key}${f.optional ? "?" : ""}: color`;
+  }).join(", ");
+}
+var EFFECT_TYPE_REGISTRY = Object.fromEntries(
+  Object.entries(EFFECT_TYPE_DEFS).map(([type, def]) => [
+    type,
+    { ...def, params: effectParamsText(def.fields) }
+  ])
+);
+var EFFECT_TYPES = Object.keys(EFFECT_TYPE_REGISTRY);
+var BUILTIN_EFFECT_SETS = {
+  "\u30D1\u30C1\u30F3\u30B3\u30D5\u30A9\u30F3\u30C8\u5316": [
+    { type: "letterSpacing", value: -4 },
+    { type: "weightBoost", amount: 60 },
+    { type: "halftone", scale: 7 },
+    { type: "outline", width: 32, color: "#000000" },
+    { type: "outline2", width: 8, color: "#ffffff" },
+    { type: "shadow", dx: 10, dy: 12, color: "#000000" }
+  ],
+  "\u592A\u30D5\u30C1\u5B57\u5E55": [
+    { type: "weightBoost", amount: 40 },
+    { type: "outline", width: 20, color: "#000000" },
+    { type: "outline2", width: 6, color: "#ffffff" },
+    { type: "shadow", dx: 6, dy: 6, color: "rgba(0,0,0,0.55)" }
+  ],
+  "\u7DB2\u70B9\u30EC\u30C8\u30ED": [
+    { type: "letterSpacing", value: 2 },
+    { type: "weightBoost", amount: 25 },
+    { type: "halftone", scale: 7 },
+    { type: "outline", width: 12, color: "#09090b" }
+  ],
+  "\u30B9\u30C6\u30C3\u30AB\u30FC\u5316": [
+    { type: "outline", width: 16, color: "#ffffff" },
+    { type: "outline2", width: 5, color: "#111827" },
+    { type: "shadow", dx: 10, dy: 12, color: "rgba(0,0,0,0.45)" }
+  ],
+  "\u30BC\u30EA\u30FC\u5316": [
+    { type: "jellyWobble", amplitude: 14, frequency: 1.6 },
+    { type: "wave", amplitude: 5, wavelength: 90, speed: 1.2 },
+    { type: "outline", width: 10, color: "#ffffff" },
+    { type: "outline2", width: 4, color: "#111827" },
+    { type: "shadow", dx: 8, dy: 10, color: "rgba(0,0,0,0.45)" }
+  ]
+};
+var round4 = (v) => Math.round(Number(v) * 1e4) / 1e4;
+var clampNum = (v, min, max, fallback) => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return round4(Math.max(min, Math.min(max, n)));
+};
+function isEffectColor(value) {
+  const raw = String(value || "").trim();
+  return /^#[0-9a-fA-F]{3}$/.test(raw) || /^#[0-9a-fA-F]{6}$/.test(raw) || /^#[0-9a-fA-F]{8}$/.test(raw) || /^rgba?\(\s*[0-9.,%\s]+\)$/.test(raw) || raw === "transparent";
+}
+var colorOr = (value, fallback) => isEffectColor(value) ? String(value).trim() : fallback;
+function normalizeEffectSetName(value) {
+  return typeof value === "string" ? value.trim().slice(0, EFFECT_SET_NAME_MAX) : "";
+}
+function normalizeEffectList(list, warnings = null, setName = "") {
+  if (!Array.isArray(list)) {
+    if (warnings && list !== void 0 && list !== null) {
+      warnings.push(`\u30A8\u30D5\u30A7\u30AF\u30C8\u30BB\u30C3\u30C8\u300C${setName}\u300D\u306F\u30A8\u30D5\u30A7\u30AF\u30C8\u306E\u914D\u5217\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059`);
+    }
+    return [];
+  }
+  const out = [];
+  for (const raw of list.slice(0, EFFECT_SET_MAX_EFFECTS)) {
+    const type = raw && typeof raw === "object" ? String(raw.type || "") : "";
+    const def = EFFECT_TYPE_REGISTRY[type];
+    if (!def) {
+      if (warnings) {
+        warnings.push(
+          `\u30A8\u30D5\u30A7\u30AF\u30C8\u30BB\u30C3\u30C8\u300C${setName}\u300D\u306E\u672A\u77E5\u306E\u30A8\u30D5\u30A7\u30AF\u30C8 type\u300C${type || "(\u306A\u3057)"}\u300D\u3092\u98DB\u3070\u3057\u307E\u3057\u305F`
+        );
+      }
+      continue;
+    }
+    const fx = { type };
+    for (const field of def.fields) {
+      let value = raw[field.key];
+      if (value === void 0 && Array.isArray(field.aliases)) {
+        for (const alias of field.aliases) {
+          if (raw[alias] !== void 0) {
+            value = raw[alias];
+            break;
+          }
+        }
+      }
+      if (field.kind === "number") {
+        const n = clampNum(value, field.min, field.max, field.default);
+        fx[field.key] = field.integer ? Math.round(n) : n;
+      } else if (field.kind === "color") {
+        if (field.optional) {
+          if (isEffectColor(value)) fx[field.key] = String(value).trim();
+        } else {
+          fx[field.key] = colorOr(value, field.default);
+        }
+      } else if (field.kind === "boolean") {
+        if (value) fx[field.key] = true;
+        else if (!field.optional) fx[field.key] = false;
+      } else if (field.kind === "select") {
+        fx[field.key] = field.options?.some((o) => o.value === value) ? value : field.default;
+      }
+    }
+    out.push(fx);
+  }
+  return out;
+}
+function normalizeEffectSets(raw, warnings = null) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [name, list] of Object.entries(raw)) {
+    const key = normalizeEffectSetName(name);
+    if (!key || list === null) continue;
+    out[key] = normalizeEffectList(list, warnings, key);
+  }
+  return out;
+}
+function effectTypeSupportsKind(type, kind) {
+  const entry = EFFECT_TYPE_REGISTRY[type];
+  return Boolean(entry && (!kind || entry.kinds.includes(kind)));
+}
+function resolveEffectSet(name, projectSets, kind = null, warnings = null) {
+  const key = normalizeEffectSetName(name);
+  const empty = {
+    found: false,
+    name: key,
+    source: null,
+    effects: [],
+    applicable: [],
+    inapplicable: [],
+    flat: {},
+    warnings: []
+  };
+  if (!key) return empty;
+  const project = normalizeEffectSets(projectSets);
+  const localWarnings = [];
+  let effects = null;
+  let source = null;
+  if (Object.prototype.hasOwnProperty.call(project, key)) {
+    effects = project[key];
+    source = "project";
+  } else if (Object.prototype.hasOwnProperty.call(BUILTIN_EFFECT_SETS, key)) {
+    effects = normalizeEffectList(BUILTIN_EFFECT_SETS[key], localWarnings, key);
+    source = "builtin";
+  }
+  if (!effects) {
+    if (warnings) {
+      warnings.push(`\u30A8\u30D5\u30A7\u30AF\u30C8\u30BB\u30C3\u30C8\u300C${key}\u300D\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3002\u30BB\u30C3\u30C8\u306A\u3057\u3067\u63CF\u753B\u3057\u307E\u3059`);
+    }
+    return { ...empty, warnings: localWarnings };
+  }
+  const applicable = [];
+  const inapplicable = [];
+  for (const fx of effects) {
+    if (effectTypeSupportsKind(fx.type, kind)) {
+      applicable.push(fx);
+    } else {
+      inapplicable.push(fx);
+      const msg = `\u30A8\u30D5\u30A7\u30AF\u30C8\u30BB\u30C3\u30C8\u300C${key}\u300D\u306E ${fx.type} \u306F ${kind || "\u3053\u306E"} \u30AF\u30EA\u30C3\u30D7\u306B\u306F\u9069\u7528\u3067\u304D\u306A\u3044\u305F\u3081\u98DB\u3070\u3057\u307E\u3057\u305F`;
+      localWarnings.push(msg);
+      if (warnings) warnings.push(msg);
+    }
+  }
+  const flat = {};
+  for (const fx of applicable) {
+    switch (fx.type) {
+      case "letterSpacing":
+        flat.letterSpacing = fx.value;
+        break;
+      case "weightBoost":
+        flat.weightBoost = fx.amount;
+        break;
+      case "halftone":
+        flat.fillPattern = "halftone";
+        flat.fillPatternScale = fx.scale;
+        break;
+      case "outline":
+        flat.strokeWidth = fx.width;
+        flat.outlineColor = fx.width > 0 ? fx.color : "transparent";
+        break;
+      case "outline2":
+        flat.outline2Width = fx.width;
+        flat.outline2Color = fx.color;
+        break;
+      case "shadow":
+        flat.shadowOffsetX = fx.dx;
+        flat.shadowOffsetY = fx.dy;
+        flat.shadowColor = fx.color;
+        break;
+      default:
+        break;
+    }
+  }
+  return {
+    found: true,
+    name: key,
+    source,
+    effects,
+    applicable,
+    inapplicable,
+    flat,
+    warnings: localWarnings
+  };
+}
+function computeJellyWobbleScale(fx, elapsed, bpm = 128) {
+  const amplitude = Math.max(0, Math.min(40, Number(fx?.amplitude) || 0)) / 100;
+  const frequency = Math.max(0, Math.min(8, Number(fx?.frequency) || 0));
+  const t = Math.max(0, Number(elapsed) || 0);
+  const cycles = fx?.beatSync ? t * (Math.max(1, Number(bpm) || 128) / 60) * frequency : t * frequency;
+  const s = amplitude * Math.sin(2 * Math.PI * cycles);
+  return { scaleX: 1 + s, scaleY: 1 - s * 0.85 };
+}
+function computeWaveOffset(fx, y, elapsed) {
+  const amplitude = Math.max(0, Math.min(80, Number(fx?.amplitude) || 0));
+  const wavelength = Math.max(16, Math.min(800, Number(fx?.wavelength) || 90));
+  const speed = Math.max(-4, Math.min(4, Number(fx?.speed) || 0));
+  const t = Math.max(0, Number(elapsed) || 0);
+  return amplitude * Math.sin(2 * Math.PI * y / wavelength + 2 * Math.PI * speed * t);
+}
+
+// src/nocturneCore.js?ver=8.2.0
 function createNocturneCore() {
   "use strict";
-  const clamp = (n, l, h) => Math.max(l, Math.min(h, n));
+  const clamp2 = (n, l, h) => Math.max(l, Math.min(h, n));
   function upper(arr, time, key = "t") {
     let l = 0, h = arr.length;
     while (l < h) {
@@ -307,14 +658,14 @@ function createNocturneCore() {
           src.loopEnd = z.le / z.rate;
         }
         const env = a.createGain(), pan = a.createStereoPanner(), vol = a.createGain(), expr = a.createGain();
-        auto(pan.pan, c.pan, (v2) => clamp((v2 - 64) / 64 + (g[17] || 0) / 500, -1, 1), this.speed);
+        auto(pan.pan, c.pan, (v2) => clamp2((v2 - 64) / 64 + (g[17] || 0) / 500, -1, 1), this.speed);
         auto(vol.gain, c.gain, (v2) => (v2 / 127) ** 1.65, this.speed);
         auto(expr.gain, c.expr, (v2) => v2 / 127, this.speed);
         src.connect(env).connect(vol).connect(expr).connect(pan).connect(this.mix[n.group]);
         const tc = (i, f) => g[i] != null ? 2 ** (g[i] / 1200) : f;
         let level = 0.55 * (n.v / 127) ** 1.65 * 10 ** (-(g[48] || 0) / 350);
-        let att = Math.min(len * 0.75, clamp(tc(34, 2e-3), 2e-3, 0.32)), hold = Math.min(len, att + tc(35, 0)), dec = tc(36, 1);
-        let rel = clamp(tc(38, 0.14), 0.035, 1.6);
+        let att = Math.min(len * 0.75, clamp2(tc(34, 2e-3), 2e-3, 0.32)), hold = Math.min(len, att + tc(35, 0)), dec = tc(36, 1);
+        let rel = clamp2(tc(38, 0.14), 0.035, 1.6);
         if (perc) len = Math.max(len, src.loop ? 0.22 : Math.min(3, src.buffer.duration / src.playbackRate.value));
         let drop = Math.min((g[37] || 0) / 200, 4.8 * (len - hold) / Math.max(0.01, dec));
         let tail = level * 10 ** -drop, dt = Math.min(len - hold, (g[37] || 0) * dec / 960);
@@ -458,7 +809,7 @@ function createNocturneCore() {
       }
       let title = song.title, sub = song.demo ? "THE STARGAZER\u2019S CLOCK TOWER" : song.filename.replace(/\.(mid|midi|kar)$/i, "");
       if (sub === title) sub = "M I D I";
-      let size = title.length > 14 ? 32 : 43, half = clamp(title.length * 26 + 43, 194, 430);
+      let size = title.length > 14 ? 32 : 43, half = clamp2(title.length * 26 + 43, 194, 430);
       for (let d of [-1, 1]) {
         let x = 960 + d * half, u = 960 + d * 452;
         line(x, 51, u, 51, "#ac8a65", 1);
@@ -635,7 +986,7 @@ function createNocturneCore() {
     readMidi,
     upper,
     lastAt,
-    clamp,
+    clamp: clamp2,
     readBank,
     stage,
     Engine,
@@ -648,7 +999,7 @@ function createNocturneCore() {
   };
 }
 
-// src/midiBankStore.js?ver=8.1.1
+// src/midiBankStore.js?ver=8.2.0
 var DB_NAME = "vermilion_studio_device_v1";
 var STORE_FILES = "files";
 var DEVICE_FILE_KEYS = {
@@ -719,7 +1070,7 @@ async function getDeviceFile(key) {
   }
 }
 
-// src/midiMain.js?ver=8.1.1
+// src/midiMain.js?ver=8.2.0
 var coreSingleton = null;
 function getNocturneCore() {
   if (!coreSingleton) coreSingleton = createNocturneCore();
@@ -737,7 +1088,7 @@ var CRC_TABLE2 = (() => {
   }
   return table;
 })();
-var clampNum = (v, lo, hi, fallback) => {
+var clampNum2 = (v, lo, hi, fallback) => {
   const n = Number(v);
   return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fallback;
 };
@@ -746,18 +1097,22 @@ function normalizeMidiSettings(raw) {
   for (let i = 0; i < MIDI_GROUP_COUNT; i++) {
     const g = raw?.groups?.[i];
     groups.push({
-      volume: clampNum(g?.volume, 0, 1.5, 1),
+      volume: clampNum2(g?.volume, 0, 1.5, 1),
       muted: Boolean(g?.muted)
     });
   }
   return {
     groups,
-    ahead: clampNum(raw?.ahead, 0.5, 6, 2.04)
+    ahead: clampNum2(raw?.ahead, 0.5, 6, 2.04)
   };
 }
 function midiMutedGroups(settings) {
   const s = normalizeMidiSettings(settings);
   return s.groups.map((g) => g.muted || g.volume <= 0);
+}
+var midiBakeEventSink = null;
+function setMidiBakeEventSink(fn) {
+  midiBakeEventSink = typeof fn === "function" ? fn : null;
 }
 var EMPTY_BG = { width: 0, height: 0 };
 var nightImage = null;
@@ -792,14 +1147,30 @@ async function ensureNightBackground() {
   nightBgLoadPromise = (async () => {
     try {
       const stored = await getDeviceFile(DEVICE_FILE_KEYS.MIDI_STAGE_BG);
-      if (!stored?.blob) {
-        nightBgLoadState = "absent";
-        return null;
+      if (stored?.blob) {
+        nightImage = await decodeImageBlob(stored.blob);
+        nightBgLoadState = "ready";
+        nightBgRevision++;
+        return nightImage;
       }
-      nightImage = await decodeImageBlob(stored.blob);
-      nightBgLoadState = "ready";
-      nightBgRevision++;
-      return nightImage;
+      const candidates = [
+        new URL("../nocturne/night.png", import.meta.url),
+        "/shared/night.png"
+      ];
+      for (const url of candidates) {
+        try {
+          const res = await fetch(url);
+          if (!res.ok) continue;
+          const blob = await res.blob();
+          nightImage = await decodeImageBlob(blob);
+          nightBgLoadState = "ready";
+          nightBgRevision++;
+          return nightImage;
+        } catch (_) {
+        }
+      }
+      nightBgLoadState = "absent";
+      return null;
     } catch (_) {
       nightBgLoadState = "idle";
       return null;
@@ -830,11 +1201,11 @@ function renderMidiStageCanvas(asset, timeSec) {
   return asset._stageCanvas;
 }
 
-// src/mainSegments.js?ver=8.1.1
+// src/mainSegments.js?ver=8.2.0
 var WHOLE_TRACK_EXPORT_MAX_PCM_BYTES = 256 * 1024 * 1024;
 var WHOLE_TRACK_PLAYBACK_MAX_PCM_BYTES = 128 * 1024 * 1024;
 
-// src/audio.js?ver=8.1.1
+// src/audio.js?ver=8.2.0
 function resolveFontFamily(fontKey = "sans") {
   switch (fontKey) {
     case "serif":
@@ -996,7 +1367,375 @@ function wrapTokensByMaxWidth(ctx2, tokens, safeSize, fontFamily, extraSpacing, 
   if (curLine.length > 0) lines.push(curLine);
   return lines.length > 0 ? lines : [tokens];
 }
-function measureStyledTextBounds(ctx2, textStyle) {
+var TEXT_WEIGHT_BOOST_MAX = 100;
+var TEXT_STROKE_WIDTH_MAX = 48;
+var TEXT_OUTLINE2_WIDTH_MAX = 48;
+var TEXT_FILL_PATTERN_SCALE_DEFAULT = 8;
+var TEXT_FILL_PATTERN_SCALE_MIN = 3;
+var TEXT_FILL_PATTERN_SCALE_MAX = 40;
+var TEXT_LETTER_SPACING_MIN = -20;
+var TEXT_LETTER_SPACING_MAX = 60;
+var TEXT_OUTLINE2_COLOR_DEFAULT = "#ffffff";
+var roundTextEffectNumber = (v) => Math.round(Number(v) * 1e4) / 1e4;
+function clampTextLetterSpacing(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return roundTextEffectNumber(
+    Math.max(TEXT_LETTER_SPACING_MIN, Math.min(TEXT_LETTER_SPACING_MAX, n))
+  );
+}
+function isTextEffectColor(value) {
+  const raw = String(value || "");
+  return /^#[0-9a-fA-F]{6}$/.test(raw) || /^rgba?\(\s*[0-9.,%\s]+\)$/.test(raw);
+}
+function resolveComputedTextEffects(textStyle) {
+  const boostRaw = Number(textStyle?.weightBoost);
+  const weightBoost = Number.isFinite(boostRaw) ? Math.max(0, Math.min(TEXT_WEIGHT_BOOST_MAX, boostRaw)) : 0;
+  const fillPattern = textStyle?.fillPattern === "halftone" ? "halftone" : "none";
+  const scaleRaw = Number(textStyle?.fillPatternScale);
+  const fillPatternScale = Number.isFinite(scaleRaw) && scaleRaw > 0 ? Math.max(TEXT_FILL_PATTERN_SCALE_MIN, Math.min(TEXT_FILL_PATTERN_SCALE_MAX, scaleRaw)) : TEXT_FILL_PATTERN_SCALE_DEFAULT;
+  const outline2Raw = Number(textStyle?.outline2Width);
+  const outline2Width = Number.isFinite(outline2Raw) ? Math.max(0, Math.min(TEXT_OUTLINE2_WIDTH_MAX, outline2Raw)) : 0;
+  const outline2Color = isTextEffectColor(textStyle?.outline2Color) ? String(textStyle.outline2Color) : TEXT_OUTLINE2_COLOR_DEFAULT;
+  return {
+    weightBoost,
+    fillPattern,
+    fillPatternScale,
+    outline2Width,
+    outline2Color,
+    letterSpacing: clampTextLetterSpacing(textStyle?.letterSpacing),
+    // 太らせ半径は文字サイズ比例（weightBoost 100 で 0.08em、60 で 0.048em）。
+    boostRadiusFor: (charPx) => charPx * 0.08 * weightBoost / 100,
+    active: weightBoost > 0 || fillPattern === "halftone" || outline2Width > 0
+  };
+}
+function applyEffectSetToTextStyle(textStyle, effectSetName, projectSets) {
+  const name = normalizeEffectSetName(effectSetName);
+  if (!name || !textStyle) return textStyle;
+  const resolved = resolveEffectSet(name, projectSets, "text");
+  const base = { ...textStyle };
+  for (const k of [
+    "effectSet",
+    "weightBoost",
+    "fillPattern",
+    "fillPatternScale",
+    "outline2Width",
+    "outline2Color",
+    "letterSpacing",
+    "strokeWidth",
+    "shadowOffsetX",
+    "shadowOffsetY",
+    "shadowColor"
+  ]) {
+    delete base[k];
+  }
+  if (!resolved.found) return base;
+  return { ...base, ...resolved.flat };
+}
+var renderEffectSets = {};
+function getRenderEffectSets() {
+  return renderEffectSets;
+}
+function createComputedTextCanvas(w, h) {
+  const canvas2 = typeof document !== "undefined" && document.createElement ? document.createElement("canvas") : new OffscreenCanvas(w, h);
+  canvas2.width = w;
+  canvas2.height = h;
+  return canvas2;
+}
+var computedColorCache = /* @__PURE__ */ new Map();
+function parseComputedTextColor(value) {
+  const raw = String(value || "").trim();
+  if (computedColorCache.has(raw)) return computedColorCache.get(raw);
+  let rgba = null;
+  const hex = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.exec(raw);
+  if (hex) {
+    const h = hex[1];
+    if (h.length === 3) {
+      rgba = [0, 1, 2].map((i) => parseInt(h[i] + h[i], 16)).concat(1);
+    } else {
+      rgba = [
+        parseInt(h.slice(0, 2), 16),
+        parseInt(h.slice(2, 4), 16),
+        parseInt(h.slice(4, 6), 16),
+        h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1
+      ];
+    }
+  } else {
+    const fn = /^rgba?\(\s*([0-9.]+%?)\s*,\s*([0-9.]+%?)\s*,\s*([0-9.]+%?)\s*(?:,\s*([0-9.]+%?)\s*)?\)$/.exec(raw);
+    if (fn) {
+      const chan = (v) => v.endsWith("%") ? parseFloat(v) / 100 * 255 : parseFloat(v);
+      const alphaRaw = fn[4] === void 0 ? 1 : fn[4].endsWith("%") ? parseFloat(fn[4]) / 100 : parseFloat(fn[4]);
+      rgba = [chan(fn[1]), chan(fn[2]), chan(fn[3]), Math.max(0, Math.min(1, alphaRaw))];
+    } else if (raw === "transparent") {
+      rgba = [0, 0, 0, 0];
+    }
+  }
+  if (!rgba) {
+    try {
+      const c = createComputedTextCanvas(1, 1);
+      const cctx = c.getContext("2d");
+      cctx.fillStyle = raw || "#000000";
+      cctx.fillRect(0, 0, 1, 1);
+      const d = cctx.getImageData(0, 0, 1, 1).data;
+      rgba = [d[0], d[1], d[2], d[3] / 255];
+    } catch (_) {
+      rgba = [0, 0, 0, 1];
+    }
+  }
+  rgba = [
+    Math.max(0, Math.min(255, rgba[0])),
+    Math.max(0, Math.min(255, rgba[1])),
+    Math.max(0, Math.min(255, rgba[2])),
+    Math.max(0, Math.min(1, rgba[3]))
+  ];
+  if (computedColorCache.size > 128) computedColorCache.clear();
+  computedColorCache.set(raw, rgba);
+  return rgba;
+}
+function edt1d(f, d, n, v, z) {
+  let k = 0;
+  v[0] = 0;
+  z[0] = -Infinity;
+  z[1] = Infinity;
+  for (let q = 1; q < n; q++) {
+    let s = (f[q] + q * q - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+    while (s <= z[k]) {
+      k--;
+      s = (f[q] + q * q - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+    }
+    k++;
+    v[k] = q;
+    z[k] = s;
+    z[k + 1] = Infinity;
+  }
+  k = 0;
+  for (let q = 0; q < n; q++) {
+    while (z[k + 1] < q) k++;
+    const dx = q - v[k];
+    d[q] = dx * dx + f[v[k]];
+  }
+}
+function squaredDistanceToSource(isSource, w, h) {
+  const INF = 1e12;
+  const tmp = new Float64Array(w * h);
+  const out = new Float64Array(w * h);
+  const maxN = Math.max(w, h);
+  const f = new Float64Array(maxN);
+  const d = new Float64Array(maxN);
+  const v = new Int32Array(maxN);
+  const z = new Float64Array(maxN + 1);
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) f[y] = isSource[y * w + x] ? 0 : INF;
+    edt1d(f, d, h, v, z);
+    for (let y = 0; y < h; y++) tmp[y * w + x] = d[y];
+  }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) f[x] = tmp[y * w + x];
+    edt1d(f, d, w, v, z);
+    for (let x = 0; x < w; x++) out[y * w + x] = d[x];
+  }
+  return out;
+}
+function computeGlyphSignedDistance(alpha, w, h) {
+  const inside = new Uint8Array(w * h);
+  let insideCount = 0;
+  for (let i = 0; i < w * h; i++) {
+    if (alpha[i] >= 96) {
+      inside[i] = 1;
+      insideCount++;
+    }
+  }
+  const sdf = new Float32Array(w * h);
+  if (insideCount === 0) {
+    sdf.fill(1e6);
+    return sdf;
+  }
+  if (insideCount === w * h) {
+    sdf.fill(-1e6);
+    return sdf;
+  }
+  const outside = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) outside[i] = inside[i] ? 0 : 1;
+  const distToInside = squaredDistanceToSource(inside, w, h);
+  const distToOutside = squaredDistanceToSource(outside, w, h);
+  for (let i = 0; i < w * h; i++) {
+    sdf[i] = Math.sqrt(distToInside[i]) - Math.sqrt(distToOutside[i]);
+  }
+  return sdf;
+}
+var computedGlyphCache = /* @__PURE__ */ new Map();
+var computedGlyphCachePixels = 0;
+var COMPUTED_GLYPH_CACHE_MAX_ENTRIES = 320;
+var COMPUTED_GLYPH_CACHE_MAX_PIXELS = 18 * 1024 * 1024;
+function buildComputedGlyphSprite(params) {
+  const {
+    ch,
+    charPx,
+    fontFamily,
+    mode,
+    style,
+    fillColor,
+    outlineColor,
+    effectiveStrokeW,
+    fillOpacity,
+    effects,
+    silhouetteColor,
+    silhouetteRadius
+  } = params;
+  const boostRadius = effects.boostRadiusFor(charPx);
+  const outlineExtent = effectiveStrokeW > 0 ? effectiveStrokeW / 2 : 0;
+  const outerRadius = mode === "silhouette" ? silhouetteRadius : boostRadius + outlineExtent + effects.outline2Width;
+  const pad = Math.ceil(outerRadius + 3);
+  const measureCanvas = createComputedTextCanvas(1, 1);
+  const measureCtx = measureCanvas.getContext("2d");
+  measureCtx.font = `900 ${charPx}px ${fontFamily}`;
+  const advance = Math.max(1, measureCtx.measureText(ch).width);
+  const w = Math.max(2, Math.ceil(advance + pad * 2));
+  const h = Math.max(2, Math.ceil(charPx * 1.6 + pad * 2));
+  const centerX = pad + advance / 2;
+  const centerY = h / 2;
+  const maskCanvas = createComputedTextCanvas(w, h);
+  const maskCtx = maskCanvas.getContext("2d", { willReadFrequently: true });
+  maskCtx.font = `900 ${charPx}px ${fontFamily}`;
+  maskCtx.textAlign = "center";
+  maskCtx.textBaseline = "middle";
+  maskCtx.fillStyle = "#ffffff";
+  maskCtx.fillText(ch, centerX, centerY);
+  const maskData = maskCtx.getImageData(0, 0, w, h).data;
+  const alpha = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) alpha[i] = maskData[i * 4 + 3];
+  const sdf = computeGlyphSignedDistance(alpha, w, h);
+  const outCanvas = createComputedTextCanvas(w, h);
+  const outCtx = outCanvas.getContext("2d");
+  const image = outCtx.createImageData(w, h);
+  const px = image.data;
+  const composite = (i, rgba, layerAlpha) => {
+    const srcA = Math.max(0, Math.min(1, layerAlpha)) * rgba[3];
+    if (srcA <= 0) return;
+    const o = i * 4;
+    const dstA = px[o + 3] / 255;
+    const outA = srcA + dstA * (1 - srcA);
+    if (outA <= 0) return;
+    px[o] = (rgba[0] * srcA + px[o] * dstA * (1 - srcA)) / outA;
+    px[o + 1] = (rgba[1] * srcA + px[o + 1] * dstA * (1 - srcA)) / outA;
+    px[o + 2] = (rgba[2] * srcA + px[o + 2] * dstA * (1 - srcA)) / outA;
+    px[o + 3] = outA * 255;
+  };
+  const dilatedAlpha = (dist, radius) => Math.max(0, Math.min(1, radius - dist + 0.5));
+  const bandAlpha = (dist, inner, outer) => Math.max(0, Math.min(1, Math.min(dist - inner, outer - dist) + 0.5));
+  if (mode === "silhouette") {
+    const rgba = parseComputedTextColor(silhouetteColor);
+    for (let i = 0; i < w * h; i++) {
+      composite(i, rgba, Math.max(alpha[i] / 255, dilatedAlpha(sdf[i], silhouetteRadius)));
+    }
+  } else {
+    if (mode !== "front" && effects.outline2Width > 0) {
+      const rgba = parseComputedTextColor(effects.outline2Color);
+      if (style === "hollow") {
+        const inner = boostRadius + outlineExtent;
+        const outer = inner + effects.outline2Width;
+        for (let i = 0; i < w * h; i++) composite(i, rgba, bandAlpha(sdf[i], inner, outer));
+      } else {
+        const radius = boostRadius + outlineExtent + effects.outline2Width;
+        for (let i = 0; i < w * h; i++) composite(i, rgba, dilatedAlpha(sdf[i], radius));
+      }
+    }
+    if (mode !== "front" && effectiveStrokeW > 0) {
+      const rgba = parseComputedTextColor(outlineColor);
+      if (style === "hollow") {
+        const inner = boostRadius - outlineExtent;
+        const outer = boostRadius + outlineExtent;
+        for (let i = 0; i < w * h; i++) composite(i, rgba, bandAlpha(sdf[i], inner, outer));
+      } else {
+        const radius = boostRadius + outlineExtent;
+        for (let i = 0; i < w * h; i++) composite(i, rgba, dilatedAlpha(sdf[i], radius));
+      }
+    }
+    if (mode !== "back" && style !== "hollow" && fillOpacity > 5e-3) {
+      const rgba = parseComputedTextColor(fillColor);
+      const halftone = effects.fillPattern === "halftone";
+      const pitch = effects.fillPatternScale;
+      const dotRadius = pitch * 0.34;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = y * w + x;
+          const fillA = Math.max(alpha[i] / 255, dilatedAlpha(sdf[i], boostRadius)) * fillOpacity;
+          if (fillA <= 0) continue;
+          let [r, g, b, a] = rgba;
+          if (halftone) {
+            const gx = ((x - centerX) % pitch + pitch) % pitch - pitch / 2;
+            const gy = ((y - centerY) % pitch + pitch) % pitch - pitch / 2;
+            const dot = Math.max(
+              0,
+              Math.min(1, dotRadius - Math.sqrt(gx * gx + gy * gy) + 0.5)
+            );
+            const factor = 1 - 0.48 * dot;
+            r *= factor;
+            g *= factor;
+            b *= factor;
+          }
+          composite(i, [r, g, b, a], fillA);
+        }
+      }
+    }
+  }
+  outCtx.putImageData(image, 0, 0);
+  return { canvas: outCanvas, width: w, height: h, centerX, centerY, pixels: w * h };
+}
+function getComputedGlyphSprite(params) {
+  const key = JSON.stringify([
+    params.ch,
+    params.charPx,
+    params.fontFamily,
+    params.mode,
+    params.style,
+    params.fillColor,
+    params.outlineColor,
+    params.effectiveStrokeW,
+    params.fillOpacity,
+    params.effects.weightBoost,
+    params.effects.fillPattern,
+    params.effects.fillPatternScale,
+    params.effects.outline2Width,
+    params.effects.outline2Color,
+    params.silhouetteColor || "",
+    params.silhouetteRadius || 0
+  ]);
+  const hit = computedGlyphCache.get(key);
+  if (hit) {
+    computedGlyphCache.delete(key);
+    computedGlyphCache.set(key, hit);
+    return hit;
+  }
+  let sprite = null;
+  try {
+    sprite = buildComputedGlyphSprite(params);
+  } catch (_) {
+    return null;
+  }
+  computedGlyphCache.set(key, sprite);
+  computedGlyphCachePixels += sprite.pixels;
+  while (computedGlyphCache.size > COMPUTED_GLYPH_CACHE_MAX_ENTRIES || computedGlyphCachePixels > COMPUTED_GLYPH_CACHE_MAX_PIXELS) {
+    const oldestKey = computedGlyphCache.keys().next().value;
+    if (oldestKey === void 0 || oldestKey === key) break;
+    computedGlyphCachePixels -= computedGlyphCache.get(oldestKey).pixels;
+    computedGlyphCache.delete(oldestKey);
+  }
+  return sprite;
+}
+function drawComputedGlyphSprite(ctx2, sprite) {
+  if (!sprite) return false;
+  ctx2.drawImage(
+    sprite.canvas,
+    -sprite.centerX,
+    -sprite.centerY,
+    sprite.width,
+    sprite.height
+  );
+  return true;
+}
+function measureStyledTextBounds(ctx2, textStyle, options = null) {
+  textStyle = applyEffectSetToTextStyle(textStyle, options?.effectSet, options?.effectSets ?? options?.effectSets ?? renderEffectSets);
   const {
     text = "DROP!",
     font = "sans",
@@ -1009,7 +1748,10 @@ function measureStyledTextBounds(ctx2, textStyle) {
   if (rawLines.length === 0) rawLines.push("TEXT");
   const safeSize = Math.max(24, Math.min(220, Number(fontSize) || 84));
   const fontFamily = resolveFontFamily(font);
-  const extraSpacing = Number(letterSpacing || 0);
+  const extraSpacing = clampTextLetterSpacing(letterSpacing);
+  const effects = resolveComputedTextEffects(textStyle);
+  const measureStrokeW = Math.max(0, Math.min(TEXT_STROKE_WIDTH_MAX, Number(textStyle?.strokeWidth ?? 0) || 0));
+  const effectPadFor = (charPx) => effects.active || measureStrokeW > 24 ? effects.boostRadiusFor(charPx) + measureStrokeW / 2 + effects.outline2Width : 0;
   let parsedLines = rawLines.map((l) => parseRichTextLine(l));
   if (!vertical && maxWidth > 40) {
     parsedLines = parsedLines.flatMap(
@@ -1027,7 +1769,8 @@ function measureStyledTextBounds(ctx2, textStyle) {
       }, 0)
     );
     const maxColsH = Math.max(...colHeights, safeSize);
-    return { width: Math.max(60, totalW + safeSize * 0.4), height: Math.max(60, maxColsH + safeSize * 0.4) };
+    const vPad = effectPadFor(safeSize * 2.5);
+    return { width: Math.max(60, totalW + safeSize * 0.4 + vPad * 2), height: Math.max(60, maxColsH + safeSize * 0.4 + vPad * 2) };
   }
   let maxW = 60;
   let totalH = 0;
@@ -1045,9 +1788,10 @@ function measureStyledTextBounds(ctx2, textStyle) {
     if (lineW > maxW) maxW = lineW;
     totalH += maxPx * (hasRuby ? 1.62 : 1.26);
   });
-  return { width: maxW + safeSize * 0.35, height: Math.max(safeSize * 1.3, totalH + safeSize * 0.25) };
+  const hPad = effectPadFor(safeSize * 2.5);
+  return { width: maxW + safeSize * 0.35 + hPad * 2, height: Math.max(safeSize * 1.3, totalH + safeSize * 0.25) + hPad * 2 };
 }
-function renderStyledTextSinglePass(ctx2, width, height, textStyle, animState = null, { disableAutoFit = false } = {}) {
+function renderStyledTextSinglePass(ctx2, width, height, textStyle, animState = null, { disableAutoFit = false, shadowPassColor = null } = {}) {
   const {
     text = "DROP!",
     color = "#ffffff",
@@ -1064,7 +1808,20 @@ function renderStyledTextSinglePass(ctx2, width, height, textStyle, animState = 
     maxWidth = 0
   } = textStyle || {};
   const safeFillOpacity = style === "hollow" ? 0 : Math.max(0, Math.min(1, Number(fillOpacity ?? 1)));
-  const customStrokeW = Math.max(0, Math.min(24, Number(strokeWidth ?? 0) || 0));
+  const customStrokeW = Math.max(0, Math.min(TEXT_STROKE_WIDTH_MAX, Number(strokeWidth ?? 0) || 0));
+  const effects = resolveComputedTextEffects(textStyle);
+  if (!shadowPassColor) {
+    const shX = Math.max(-256, Math.min(256, Math.round(Number(textStyle?.shadowOffsetX ?? 0) || 0)));
+    const shY = Math.max(-256, Math.min(256, Math.round(Number(textStyle?.shadowOffsetY ?? 0) || 0)));
+    if (shX !== 0 || shY !== 0) {
+      const shColRaw = String(textStyle?.shadowColor || "");
+      const shCol = /^#[0-9a-fA-F]{6}$/.test(shColRaw) || /^rgba?\(\s*[0-9.,%\s]+\)$/.test(shColRaw) ? shColRaw : "rgba(0,0,0,0.55)";
+      ctx2.save();
+      ctx2.translate(shX, shY);
+      renderStyledTextSinglePass(ctx2, width, height, textStyle, animState, { disableAutoFit, shadowPassColor: shCol });
+      ctx2.restore();
+    }
+  }
   const rawLines = String(text || "TEXT").split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.length > 0);
   if (rawLines.length === 0) rawLines.push("TEXT");
   const safeSize = Math.max(24, Math.min(220, Number(fontSize) || 84));
@@ -1077,10 +1834,10 @@ function renderStyledTextSinglePass(ctx2, width, height, textStyle, animState = 
   const elapsed = animState?.elapsed ?? 0;
   const textAnim = animState?.textAnim || "none";
   const animSpeed = Math.max(0.25, Number(animState?.animSpeed) || 1);
-  const extraSpacing = textAnim === "trackingIn" ? (1 - Math.min(1, progress * 2.2 * animSpeed)) * 42 + Number(letterSpacing || 0) : Number(letterSpacing || 0);
+  const extraSpacing = textAnim === "trackingIn" ? (1 - Math.min(1, progress * 2.2 * animSpeed)) * 42 + effects.letterSpacing : effects.letterSpacing;
   let parsedLines = rawLines.map((l) => parseRichTextLine(l));
   if (!vertical && Number(maxWidth) > 40) {
-    const wrapSpacing = Number(letterSpacing || 0);
+    const wrapSpacing = effects.letterSpacing;
     parsedLines = parsedLines.flatMap(
       (tokens) => wrapTokensByMaxWidth(ctx2, tokens, safeSize, fontFamily, wrapSpacing, Number(maxWidth))
     );
@@ -1171,8 +1928,93 @@ function renderStyledTextSinglePass(ctx2, width, height, textStyle, animState = 
     }
     return { rot: 0, dx: 0, dy: 0 };
   };
-  const drawSingleGlyph = (ch, charPx, fillCol, isKaraokeLit) => {
+  const drawSingleGlyph = (ch, charPx, fillCol, isKaraokeLit, layer = "all") => {
     ctx2.font = `900 ${charPx}px ${fontFamily}`;
+    if (effects.active) {
+      const outlineVisible = Boolean(outlineColor && outlineColor !== "transparent");
+      const effectiveStrokeW = style === "hollow" ? customStrokeW > 0 ? customStrokeW : Math.max(2.5, Math.round(charPx * 0.065)) : style === "flat" ? outlineVisible ? customStrokeW : 0 : outlineVisible ? customStrokeW > 0 ? customStrokeW : Math.max(
+        style === "extrude3d" ? 2 : 3,
+        Math.round(charPx * (style === "extrude3d" ? 0.065 : 0.13))
+      ) : 0;
+      const spriteOutlineColor = style === "hollow" && !outlineVisible ? fillCol : outlineColor;
+      const baseParams = {
+        ch,
+        charPx,
+        fontFamily,
+        style,
+        fillColor: fillCol,
+        outlineColor: spriteOutlineColor,
+        effectiveStrokeW,
+        fillOpacity: safeFillOpacity,
+        effects
+      };
+      if (shadowPassColor) {
+        const silhouetteRadius = effects.boostRadiusFor(charPx) + (effectiveStrokeW > 0 ? effectiveStrokeW / 2 : 0) + effects.outline2Width;
+        const sprite = getComputedGlyphSprite({
+          ...baseParams,
+          mode: "silhouette",
+          silhouetteColor: shadowPassColor,
+          silhouetteRadius
+        });
+        if (drawComputedGlyphSprite(ctx2, sprite)) return;
+      } else if (style === "extrude3d") {
+        const depthPx = Math.max(2, Math.round(safeDepth * (charPx / safeSize)));
+        const accentSprite = getComputedGlyphSprite({
+          ...baseParams,
+          mode: "silhouette",
+          silhouetteColor: accentColor,
+          silhouetteRadius: effects.boostRadiusFor(charPx)
+        });
+        const mainSprite = getComputedGlyphSprite({
+          ...baseParams,
+          mode: layer === "all" ? "main" : layer
+        });
+        if (accentSprite && mainSprite) {
+          if (layer !== "front") {
+            ctx2.save();
+            ctx2.shadowColor = "rgba(0,0,0,0.45)";
+            ctx2.shadowBlur = Math.max(4, Math.round(depthPx * 0.7));
+            ctx2.shadowOffsetX = Math.round(depthPx * 0.35);
+            ctx2.shadowOffsetY = Math.round(depthPx * 0.35);
+            ctx2.translate(depthPx, depthPx);
+            drawComputedGlyphSprite(ctx2, accentSprite);
+            ctx2.restore();
+            for (let d = depthPx - 1; d >= 1; d--) {
+              ctx2.save();
+              ctx2.translate(d, d);
+              drawComputedGlyphSprite(ctx2, accentSprite);
+              ctx2.restore();
+            }
+          }
+          drawComputedGlyphSprite(ctx2, mainSprite);
+          return;
+        }
+      } else {
+        if (layer !== "front" && style === "neon") {
+          ctx2.shadowColor = isKaraokeLit ? accentColor : color;
+          ctx2.shadowBlur = textAnim === "blink" ? 14 + Math.abs(Math.sin(elapsed * 10 * animSpeed)) * 28 : 26;
+        } else if (layer !== "front" && style === "shadow") {
+          ctx2.shadowColor = "rgba(0,0,0,0.9)";
+          ctx2.shadowBlur = 12;
+          ctx2.shadowOffsetX = 6;
+          ctx2.shadowOffsetY = 6;
+        }
+        const sprite = getComputedGlyphSprite({
+          ...baseParams,
+          mode: layer === "all" ? "main" : layer
+        });
+        if (drawComputedGlyphSprite(ctx2, sprite)) return;
+      }
+      ctx2.shadowColor = "transparent";
+      ctx2.shadowBlur = 0;
+      ctx2.shadowOffsetX = 0;
+      ctx2.shadowOffsetY = 0;
+    }
+    if (shadowPassColor) {
+      ctx2.fillStyle = shadowPassColor;
+      ctx2.fillText(ch, 0, 0);
+      return;
+    }
     if (style === "hollow") {
       const lw = customStrokeW > 0 ? customStrokeW : Math.max(2.5, Math.round(charPx * 0.065));
       ctx2.lineWidth = lw;
@@ -1288,7 +2130,7 @@ function renderStyledTextSinglePass(ctx2, width, height, textStyle, animState = 
       }, 0)
     );
     const maxColsH = Math.max(...colHeights, safeSize);
-    if (style === "banner" || style === "badge") {
+    if ((style === "banner" || style === "badge") && !shadowPassColor) {
       const pad = 36;
       const boxW = Math.min(width - 40, totalW + pad * 2);
       const boxH = Math.min(height - 80, maxColsH + pad * 2);
@@ -1308,6 +2150,7 @@ function renderStyledTextSinglePass(ctx2, width, height, textStyle, animState = 
       const colH = colHeights[colIdx];
       let cursorY = cy - colH / 2;
       const groupYBounds = /* @__PURE__ */ new Map();
+      const placements = [];
       tokens.forEach((tk) => {
         const idx = charCounter++;
         const charPx = Math.max(12, Math.round(safeSize * tk.scaleMult));
@@ -1347,14 +2190,28 @@ function renderStyledTextSinglePass(ctx2, width, height, textStyle, animState = 
         const isKaraokeLit = textAnim === "karaoke" && idx / Math.max(1, allChars) <= progress * animSpeed;
         const fillCol = isKaraokeLit ? accentColor : color;
         const vAdj = getVerticalGlyphAdjust(tk.ch, charPx);
-        ctx2.save();
-        ctx2.translate(px + vAdj.dx * charScale, py + vAdj.dy * charScale);
-        const totalRot = ca.rot + vAdj.rot;
-        if (Math.abs(totalRot) > 1e-3) ctx2.rotate(totalRot);
-        ctx2.scale(charScale, charScale);
-        drawSingleGlyph(tk.ch, charPx, fillCol, isKaraokeLit);
-        ctx2.restore();
+        placements.push({
+          ch: tk.ch,
+          charPx,
+          fillCol,
+          isKaraokeLit,
+          x: px + vAdj.dx * charScale,
+          y: py + vAdj.dy * charScale,
+          rot: ca.rot + vAdj.rot,
+          scale: charScale
+        });
       });
+      const vLayers = effects.active && !shadowPassColor ? ["back", "front"] : ["all"];
+      for (const layer of vLayers) {
+        for (const pl of placements) {
+          ctx2.save();
+          ctx2.translate(pl.x, pl.y);
+          if (Math.abs(pl.rot) > 1e-3) ctx2.rotate(pl.rot);
+          ctx2.scale(pl.scale, pl.scale);
+          drawSingleGlyph(pl.ch, pl.charPx, pl.fillCol, pl.isKaraokeLit, layer);
+          ctx2.restore();
+        }
+      }
       groupYBounds.forEach((g) => {
         if (!g.visible || !g.ruby) return;
         const rubyChars = Array.from(g.ruby);
@@ -1365,7 +2222,7 @@ function renderStyledTextSinglePass(ctx2, width, height, textStyle, animState = 
         const startRY = (g.yStart + g.yEnd) / 2 - stepR * (rubyChars.length - 1) / 2;
         ctx2.save();
         ctx2.font = `700 ${rubyPx}px ${fontFamily}`;
-        ctx2.fillStyle = style === "hollow" ? outlineColor && outlineColor !== "transparent" ? outlineColor : color : color;
+        ctx2.fillStyle = shadowPassColor || (style === "hollow" ? outlineColor && outlineColor !== "transparent" ? outlineColor : color : color);
         rubyChars.forEach((rch, ri) => {
           ctx2.fillText(rch, rx, startRY + ri * stepR);
         });
@@ -1396,9 +2253,10 @@ function renderStyledTextSinglePass(ctx2, width, height, textStyle, animState = 
   });
   const totalH = lineMetrics.reduce((s, m) => s + m.lineH, 0);
   const maxLineW = Math.max(...lineMetrics.map((m) => m.lineW), 120);
-  if (style === "banner" || style === "badge") {
-    const padX = 44;
-    const padY = 26;
+  if ((style === "banner" || style === "badge") && !shadowPassColor) {
+    const effectPad = effects.active || customStrokeW > 24 ? effects.boostRadiusFor(safeSize) + customStrokeW / 2 + effects.outline2Width : 0;
+    const padX = 44 + effectPad;
+    const padY = 26 + effectPad;
     const boxW = Math.min(width - 36, maxLineW + padX * 2);
     const boxH = Math.min(height - 80, totalH + padY * 2);
     ctx2.save();
@@ -1416,9 +2274,11 @@ function renderStyledTextSinglePass(ctx2, width, height, textStyle, animState = 
   lineMetrics.forEach((lm) => {
     const baseY = lineTopY + lm.lineH / 2 + (lm.hasRuby ? lm.maxPx * 0.18 : 0);
     lineTopY += lm.lineH;
-    const fitFactor = disableAutoFit ? 1 : lm.lineW > width - 48 ? (width - 48) / lm.lineW : 1;
+    const fitPad = effects.active || customStrokeW > 24 ? (effects.boostRadiusFor(lm.maxPx) + customStrokeW / 2 + effects.outline2Width) * 2 : 0;
+    const fitFactor = disableAutoFit ? 1 : lm.lineW + fitPad > width - 48 ? (width - 48) / (lm.lineW + fitPad) : 1;
     let cursorX = cx - lm.lineW * fitFactor / 2;
     const groupXBounds = /* @__PURE__ */ new Map();
+    const placements = [];
     lm.charInfos.forEach((ci) => {
       const idx = globalCharIdx++;
       const cw = ci.w * fitFactor;
@@ -1458,13 +2318,28 @@ function renderStyledTextSinglePass(ctx2, width, height, textStyle, animState = 
       }
       const isKaraokeLit = textAnim === "karaoke" && idx / Math.max(1, allChars) <= progress * animSpeed;
       const fillCol = isKaraokeLit ? accentColor : color;
-      ctx2.save();
-      ctx2.translate(px, py);
-      if (Math.abs(ca.rot) > 1e-3) ctx2.rotate(ca.rot);
-      ctx2.scale(charScale, charScale);
-      drawSingleGlyph(ci.ch, ci.charPx, fillCol, isKaraokeLit);
-      ctx2.restore();
+      placements.push({
+        ch: ci.ch,
+        charPx: ci.charPx,
+        fillCol,
+        isKaraokeLit,
+        x: px,
+        y: py,
+        rot: ca.rot,
+        scale: charScale
+      });
     });
+    const layers = effects.active && !shadowPassColor ? ["back", "front"] : ["all"];
+    for (const layer of layers) {
+      for (const pl of placements) {
+        ctx2.save();
+        ctx2.translate(pl.x, pl.y);
+        if (Math.abs(pl.rot) > 1e-3) ctx2.rotate(pl.rot);
+        ctx2.scale(pl.scale, pl.scale);
+        drawSingleGlyph(pl.ch, pl.charPx, pl.fillCol, pl.isKaraokeLit, layer);
+        ctx2.restore();
+      }
+    }
     groupXBounds.forEach((g) => {
       if (!g.visible || !g.ruby) return;
       const rubyPx = Math.max(11, Math.round(g.charPx * 0.35));
@@ -1472,13 +2347,14 @@ function renderStyledTextSinglePass(ctx2, width, height, textStyle, animState = 
       const ry = baseY - g.charPx * 0.72;
       ctx2.save();
       ctx2.font = `700 ${rubyPx}px ${fontFamily}`;
-      ctx2.fillStyle = style === "hollow" ? outlineColor && outlineColor !== "transparent" ? outlineColor : color : color;
+      ctx2.fillStyle = shadowPassColor || (style === "hollow" ? outlineColor && outlineColor !== "transparent" ? outlineColor : color : color);
       ctx2.fillText(g.ruby, rx, ry);
       ctx2.restore();
     });
   });
 }
-function renderStyledTextToContext(ctx2, width, height, textStyle, animState = null) {
+function renderStyledTextToContext(ctx2, width, height, textStyle, animState = null, options = null) {
+  textStyle = applyEffectSetToTextStyle(textStyle, options?.effectSet, options?.effectSets ?? options?.effectSets ?? renderEffectSets);
   const repeatX = Math.max(1, Math.min(12, Math.round(Number(textStyle?.repeatX ?? 1) || 1)));
   const repeatY = Math.max(1, Math.min(12, Math.round(Number(textStyle?.repeatY ?? 1) || 1)));
   const marqueeSpeed = Math.max(-600, Math.min(600, Number(textStyle?.marqueeSpeed ?? 0) || 0));
@@ -1516,8 +2392,17 @@ function renderStyledTextToContext(ctx2, width, height, textStyle, animState = n
   }
   ctx2.restore();
 }
+var mainAudioEventSink = null;
+function emitMainAudioEvent(text) {
+  if (!mainAudioEventSink) return;
+  try {
+    mainAudioEventSink(text);
+  } catch (_) {
+  }
+}
+setMidiBakeEventSink((text) => emitMainAudioEvent(text));
 
-// src/releaseNotes.js?ver=8.1.1
+// src/releaseNotes.js?ver=8.2.0
 var AI_ASSET_ADD_GUIDE_MD = `## \u753B\u50CF\u30FB\u52D5\u753B\u30FBSE\u7D20\u6750\u306E\u8FFD\u52A0\uFF0F\u5DEE\u3057\u66FF\u3048\u65B9\u6CD5\uFF08AI\u30D1\u30C3\u30C1ZIP\u30FBv6.14.1 \u5B9F\u88C5\u6E96\u62E0\uFF09
 
 ### 1. \u3069\u306E\u65B9\u6CD5\u3067\u6E21\u3059\u304B
@@ -1810,6 +2695,7 @@ $scenario_tree = {
 - \u30AF\u30EA\u30C3\u30D7\u5909\u66F4\u304C0\u4EF6\u3067\u3082 \`aiGuide\` \u3060\u3051\u306EJSON\u3068\u3057\u3066\u8FD4\u7B54\u3067\u304D\u308B\u305F\u3081\u3001\u521D\u56DE\u6848\u5185\u30FB\u52D5\u753B\u66F8\u304D\u51FA\u3057\u4F9D\u983C\u30FB\u30B5\u30F3\u30D7\u30EBZIP\u4FDD\u5B58\u4F9D\u983C\u306B\u3082\u305D\u306E\u307E\u307E\u4F7F\u3048\u307E\u3059\u3002
 - **\u5229\u7528\u53EF\u80FD\u306A\u30B3\u30DE\u30F3\u30C9\uFF08\`actions[].cmd\`\uFF09**:
   - \`"exportAiVideo"\`: AI\u78BA\u8A8D\u7528\u52D5\u753B\uFF08HUD\u4ED8\uFF09\u3092\u66F8\u304D\u51FA\u3057\u3002\`params\` \u3067 \`{ startTime, endTime, groupIds, sceneGroupIds, quality: "high"|"ultra"|"standard"|"lite", fps, textOnly }\` \u3092\u4EFB\u610F\u6307\u5B9A\u53EF\u80FD\uFF08\u7701\u7565\u6642\u306F\u73FE\u5728\u306E\u7BC4\u56F2\u30FB\u8A2D\u5B9A\u3067\u66F8\u304D\u51FA\u3057\uFF09\u3002
+    - **AI\u78BA\u8A8D\u7528\u52D5\u753B\u306E\u753B\u9762\u69CB\u6210\u3068\u72B6\u614B\u306E\u5370\uFF08v8.1.10\uFF09**: \u4E0A\u306E\u5E2F\uFF08\u6642\u523B\u30FB\u5C0F\u7BC0\u30FB\u8868\u793A\u4E2D\u306E\u30AF\u30EA\u30C3\u30D7\u3001\u6700\u4E0B\u6BB5\u306B\u72B6\u614B\u306E\u53703\u884C\uFF09\uFF0B\u30B9\u30C6\u30FC\u30B8\uFF0B\u4E0B\u306E\u5E2F\uFF08\u97F3\u91CF\u30FB\u6CE2\u5F62\u30FB\u7248\uFF09\u306E\u7E26\u4E26\u3073\u3067\u3001\u5E2F\u306F\u30B9\u30C6\u30FC\u30B8\u306E\u5916\u306B\u4ED8\u304F\u305F\u3081\u7D75\u3092\u96A0\u3057\u307E\u305B\u3093\uFF08\u4F8B: \u8EFD\u91CF 360\xD7828 \u306E\u3046\u3061\u30B9\u30C6\u30FC\u30B8\u306F y=132\u301C771 \u306E 360\xD7640\uFF09\u3002\u72B6\u614B\u306E\u5370\u306F \`STATE #{\u72B6\u614B\u30CF\u30C3\u30B7\u30E516\u90328\u6841}  CLIPS {\u30AF\u30EA\u30C3\u30D7\u7DCF\u6570}  EDITS {AI\u7DE8\u96C6\u5C65\u6B74\u306E\u4EF6\u6570}\` / \`FILE {\u6700\u5F8C\u306B\u958B\u3044\u305F\u30D5\u30A1\u30A4\u30EB\u540D}\`\uFF08\u8A18\u9332\u304C\u7121\u3051\u308C\u3070 \`NAME {\u4FDD\u5B58\u540D\u306E\u30D9\u30FC\u30B9}\`\uFF09/ \`LAST {\u6700\u5F8C\u306B\u9069\u7528\u3057\u305FAI\u30D1\u30C3\u30C1\u306E\u65E5\u6642} {\u8981\u7D04}\` \u306E3\u884C\u3067\u3059\u3002AI\u30EB\u30FC\u30D7\u8ABF\u6574\u306E\u5F15\u304D\u7D99\u304E\u30C6\u30AD\u30B9\u30C8\u306E\u5148\u982D\u306B\u3082\u540C\u30583\u884C\u304C\u8F09\u308A\uFF08\u5BFE\u8C61\u533A\u9593JSON\u306E \`stateMark\` \u3082\u540C\u3058\u5024\uFF09\u3001\u540C\u3058\u72B6\u614B\u304B\u3089\u66F8\u304D\u51FA\u3057\u305F\u52D5\u753B\u3068\u30C6\u30AD\u30B9\u30C8\u306F\u5FC5\u305A\u4E00\u81F4\u3057\u307E\u3059\u3002\u4E00\u81F4\u3057\u306A\u3051\u308C\u3070\u5225\u306E\u72B6\u614B\uFF08\u5225\u306E\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u3084\u53E4\u3044\u7248\uFF09\u304B\u3089\u66F8\u304D\u51FA\u3055\u308C\u305F\u3082\u306E\u306A\u306E\u3067\u3001\u4FEE\u6B63\u3092\u59CB\u3081\u308B\u524D\u306B\u30E6\u30FC\u30B6\u30FC\u3078\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002\u72B6\u614B\u30CF\u30C3\u30B7\u30E5\u306F\u30A2\u30D7\u30EA\u304C\u30AF\u30EA\u30C3\u30D7\u5168\u4EF6\u306A\u3069\u304B\u3089\u4F5C\u308B\u5024\u3067ZIP\u304B\u3089\u306F\u8A08\u7B97\u3067\u304D\u306A\u3044\u305F\u3081\u3001\u81EA\u5206\u304C\u6E21\u3057\u305FZIP\u30FB\u30D1\u30C3\u30C1\u304C\u8AAD\u307F\u8FBC\u307E\u308C\u3066\u3044\u308B\u304B\u306F\u30AF\u30EA\u30C3\u30D7\u6570\u30FBLAST \u884C\u306E\u8981\u7D04\uFF08\u30C8\u30C3\u30D7\u30EC\u30D9\u30EB \`aiComment\`\uFF09\u30FBFILE \u884C\u3067\u78BA\u304B\u3081\u3066\u304F\u3060\u3055\u3044\u3002\u52D5\u753B\u30D5\u30A1\u30A4\u30EB\u540D\u3082 \`vermilion_ai_sync_st-{\u72B6\u614B\u30CF\u30C3\u30B7\u30E5}.mp4\` \u306B\u306A\u308A\u307E\u3059\u3002
   - \`"downloadSampleZip"\`: AI\u7528\u30B5\u30F3\u30D7\u30EBZIP\uFF08\`vermilion_ai_sample_pack_...zip\`\uFF09\u3092\u5373\u30C0\u30A6\u30F3\u30ED\u30FC\u30C9\u3002
   - \`"saveProjectZip"\`: \u73FE\u5728\u306E\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8ZIP\u3092\u4FDD\u5B58\u3002
   - \`"copyPrompt"\`: \u73FE\u5728\u306E\u30BF\u30A4\u30E0\u30E9\u30A4\u30F3\u5B9A\u7FA9\uFF0B\u30D7\u30ED\u30F3\u30D7\u30C8\u3092\u30B3\u30D4\u30FC\u3002
@@ -1937,6 +2823,15 @@ $scenario_tree = {
    - **\u5DEE\u5206\u753B\u50CF\u5207\u66FF**: 1\u672C\u306E\u30AF\u30EA\u30C3\u30D7\u5185\u306B \`"assetSwaps": [{ "time": 2.4, "assetId": "eye_wink" }, { "time": 3.0, "assetId": "eye_open" }]\`\uFF08\`time\` \u306F\u30AF\u30EA\u30C3\u30D7\u958B\u59CB\u304B\u3089\u306E\u76F8\u5BFE\u79D2\uFF09\u3092\u6307\u5B9A\u53EF\u80FD\u3002
    - **\u81EA\u52D5\u77AC\u304D**: \`"autoBlink": { "enabled": true, "openId": "eye_open", "halfId": "eye_half", "closedId": "eye_closed", "intervalSec": 3.6, "jitterSec": 1.4, "closeDur": 0.14 }\`
    - **\u97F3\u5727\u53E3\u30D1\u30AF**: \`"autoLipSync": { "enabled": true, "closedId": "mouth_closed", "halfId": "mouth_half", "openId": "mouth_open", "thresholdLow": 0.12, "thresholdHigh": 0.34 }\`
+   - **\u5207\u308A\u66FF\u3048\u3092\u5909\u5F62\u3067\u3064\u306A\u3050 (v8.1.13)**: \`assetSwaps\` \u306E\u3042\u308B\u753B\u50CF\u30AF\u30EA\u30C3\u30D7\u306B \`"swapMorph": { "enabled": true, "duration": 0.25, "easing": "smooth" }\` \u3092\u4ED8\u3051\u308B\u3068\u3001\u7D75\u306E\u5207\u308A\u66FF\u3048\u304C\u30AB\u30C3\u30C8\u3067\u306F\u306A\u304F\u30012\u679A\u306E\u9593\u3092\u5909\u5F62\u3057\u305F\u9014\u4E2D\u306E\u7D75\u3067\u3064\u306A\u304C\u308A\u307E\u3059\u30022\u679A\u306E\u5BFE\u5FDC\u306F\u81EA\u52D5\u3067\u6C42\u3081\u307E\u3059\u3002\`duration\`: 0.03\u301C3 \u79D2\uFF08\u65E2\u5B9A 0.2\uFF09\u3001\`easing\`: \`"smooth"\` | \`"linear"\`\u3002\u52D5\u304D\u306F\u5207\u66FF\u306E \`time\` \u304B\u3089\u59CB\u307E\u308A \`duration\` \u79D2\u5F8C\u306B\u6B21\u306E\u7D75\u306B\u306A\u308A\u307E\u3059\u3002\`duration\` \u3088\u308A\u77ED\u3044\u9593\u9694\u3067\u7D9A\u304F\u5207\u66FF\u306F1\u3064\u306E\u52D5\u304D\u306B\u307E\u3068\u307E\u308A\u307E\u3059\u3002
+     - \u5207\u66FF\u3054\u3068\u306E\u4EFB\u610F\u9805\u76EE: \`"morph": 0\`\uFF1D\u3053\u306E\u5207\u66FF\u3060\u3051\u30AB\u30C3\u30C8\uFF08\u30AB\u30E1\u30E9\u306E\u5207\u308A\u66FF\u308F\u308A\u306B\u4F7F\u3046\uFF09\u3001\`"morph": \u79D2\`\uFF1D\u3053\u306E\u5207\u66FF\u3060\u3051\u5225\u306E\u9577\u3055\u3001\`"morphTo": 0.01\u301C1\`\uFF1D\u524D\u306E\u7D75\u3068\u306E\u9014\u4E2D\u3067\u6B62\u3081\u308B\uFF080.5 \u306A\u3089\u4E2D\u9593\u306E\u89D2\u5EA6\u306E\u307E\u307E\u4FDD\u3064\uFF09\u3002\u4F8B: \`{ "time": 3.6, "assetId": "head_R30", "morphTo": 0.5 }\`
+     - \u9854\u306E\u5411\u304D\u306F**\u982D\u306E\u30D1\u30FC\u30C4\u3060\u3051**\u306B\u4ED8\u3051\u307E\u3059\u3002\`parentId\` \u3067\u982D\u306B\u3064\u306A\u304C\u308B\u76EE\u30FB\u307E\u3076\u305F\u30FB\u53E3\u30FB\u982C\u306F\u3001\u982D\u3068\u540C\u3058 \`time\` \u306B\u305D\u306E\u5411\u304D\u306E\u7D75\u3078\u306E\u5207\u66FF\u304C\u3042\u308C\u3070\u3001\u982D\u306E\u9032\u307F\u5177\u5408\u3068\u5F62\u306E\u5909\u5316\u306B\u81EA\u52D5\u3067\u5408\u308F\u305B\u3066\u52D5\u304D\u307E\u3059\u3002\u5408\u308F\u305B\u306A\u3044\u5B50\u306B\u306F \`"swapMorph": { "follow": false }\`\u3002
+     - \u30D1\u30C3\u30C1\u3067\u306F \`swapMorph\` \u306F\u30AD\u30FC\u5358\u4F4D\u306E\u30DE\u30FC\u30B8\u3001\`null\` \u3067\u9664\u53BB\u3002\`assetSwaps\` \u306F\u5F93\u6765\u3069\u304A\u308A\u914D\u5217\u306E\u5168\u7F6E\u63DB\u306A\u306E\u3067\u3001\`morph\` / \`morphTo\` \u3082\u6B8B\u3057\u305F\u3044\u5206\u306F\u66F8\u3044\u3066\u304F\u3060\u3055\u3044\u3002\u5BFE\u8C61\u306F\u753B\u50CF\u306E\u307F\uFF08\u52D5\u753B\u30FB\u6587\u5B57\u30FB\u56F3\u5F62\u30FBMIDI \u306F\u30AB\u30C3\u30C8\u306E\u307E\u307E\uFF09\u3002\u5F62\u304C\u5927\u304D\u304F\u9055\u30462\u679A\uFF08\u6B63\u9762\u3068\u771F\u6A2A\u306A\u3069\uFF09\u306F\u9014\u4E2D\u304C\u3086\u304C\u3080\u306E\u3067\u3001\u9593\u306E\u89D2\u5EA6\u306E\u7D75\u30921\u679A\u306F\u3055\u3080\u3068\u304D\u308C\u3044\u306B\u3064\u306A\u304C\u308A\u307E\u3059\u3002
+   - **\u3053\u306E\u8272\u306B\u67D3\u3081\u308B (\`dye\`, v8.2.0)**: \u753B\u50CF\u30AF\u30EA\u30C3\u30D7\u306B \`"dye": { "enabled": true, "colors": [{ "from": "#3a63b4", "to": "#c8324a" }] }\` \u3092\u4ED8\u3051\u308B\u3068\u3001\u5143\u306E\u7D75\u306E \`from\` \u306B\u8FD1\u3044\u8272\uFF08\u305D\u306E\u5F71\u30FB\u3064\u3084\u3092\u542B\u3080\uFF09\u3060\u3051\u304C \`to\` \u306E\u8272\u306B\u306A\u308A\u307E\u3059\u3002\u660E\u308B\u3055\u306E\u5DEE\uFF08\u9670\u5F71\u30FB\u3064\u3084\u30FB\u7DDA\uFF09\u306F\u6B8B\u308A\u307E\u3059\u3002\u767D\u30FB\u7070\u30FB\u9ED2\u306E\u5E03\u3082\u3001\u660E\u308B\u3044\u8272\u30FB\u6697\u3044\u8272\u30FB\u7121\u5F69\u8272\u3078\u67D3\u3081\u3089\u308C\u307E\u3059\u3002\u540C\u3058\u7D20\u6750\u3092\u4F7F\u3046\u30AF\u30EA\u30C3\u30D7\u3054\u3068\u306B\u5225\u306E\u8272\u3092\u6307\u5B9A\u3067\u304D\u307E\u3059\u3002
+     - \`from\`: \u5143\u306E\u7D75\u306E\u5E03\u306E**\u660E\u308B\u3044\u5730\u306E\u8272**\uFF08\u5F71\u306E\u8272\u3067\u306F\u306A\u304F\uFF09\u3092\u5B9F\u969B\u306E\u753B\u7D20\u304B\u3089\u53D6\u3063\u3066\u66F8\u304D\u307E\u3059\u3002\`to\`: \u67D3\u3081\u308B\u8272\u3002\`"keep"\` \u3068\u66F8\u304F\u3068\u3001\u305D\u306E\u8272\u306F\u67D3\u3081\u305A\u306B\u6B8B\u3057\u307E\u3059\uFF08\u8FD1\u3044\u8272\u3092\u53D6\u308A\u5408\u3046\u3068\u304D\u306E\u76EE\u5370\uFF09\u3002\`range\`: 0\u301C100\uFF08\u65E2\u5B9A 50\u3002\u4F3C\u305F\u8272\u3092\u3069\u3053\u307E\u3067\u542B\u3081\u308B\u304B\u3002100 \u3067\u7D75\u306E\u5168\u4F53\uFF09\u3002\`strength\`: 0\u301C100\uFF08\u65E2\u5B9A 100\uFF09\u3002\`colors\` \u306F\u6700\u59276\u4EF6\u3002
+     - 1\u3064\u306E\u5E03\u3067\u8272\u307F\u304C\u5927\u304D\u304F\u5909\u308F\u308B\u6240\uFF08\u88FE\u306E\u307C\u304B\u3057\u7B49\uFF09\u304C\u67D3\u3081\u6B8B\u3063\u305F\u3089\u3001\u305D\u306E\u8272\u3092 \`from\` \u306B\u3057\u305F\u884C\u3092\u540C\u3058 \`to\` \u3067\u8DB3\u3057\u307E\u3059\uFF08\u660E\u308B\u3055\u306E\u57FA\u6E96\u306F\u6700\u521D\u306E\u884C\u306B\u63C3\u3044\u307E\u3059\uFF09\u3002\u751F\u6210\u308A\u306E\u5E03\u3068\u808C\u306E\u3088\u3046\u306B\u5143\u306E\u8272\u304C\u307B\u3068\u3093\u3069\u540C\u3058\u7269\u306F\u898B\u5206\u3051\u3089\u308C\u306A\u3044\u306E\u3067\u3001\u5225\u30D1\u30FC\u30C4\u306B\u5206\u3051\u3066\u304F\u3060\u3055\u3044\u3002
+     - \`assetSwaps\` \u306E\u7D75\u3059\u3079\u3066\u306B\u540C\u3058\u8A2D\u5B9A\u304C\u639B\u304B\u308A\u307E\u3059\u3002\`colorKeys\`\uFF08\u6307\u5B9A\u8272\u306E\u900F\u660E\u5316\uFF09\u306F\u5143\u306E\u7D75\u306E\u8272\u3067\u5224\u5B9A\u3057\u3066\u304B\u3089\u67D3\u3081\u307E\u3059\u3002\`filters\`\u30FB\`mask\`\u30FB\`swapMorph\` \u306F\u305D\u306E\u5F8C\u306B\u639B\u304B\u308A\u307E\u3059\u3002\u30AD\u30FC\u30D5\u30EC\u30FC\u30E0\u3067\u306E\u5909\u5316\u306F\u3042\u308A\u307E\u305B\u3093\u3002\u52D5\u753B\u30FB\u6587\u5B57\u30FB\u56F3\u5F62\u30FBMIDI \u306B\u306F\u52B9\u304D\u307E\u305B\u3093\u3002
+     - \u30D1\u30C3\u30C1: \`enabled\` \u306F\u5358\u72EC\u3067\u5909\u3048\u3089\u308C\u307E\u3059\u3002\`colors\` \u306F**\u914D\u5217\u306E\u5168\u7F6E\u63DB**\u3002\`"dye": null\` \u3067\u9664\u53BB\u3002
    - **\u81EA\u52D5\u77AC\u304D\u30FB\u53E3\u30D1\u30AF\u306EOFF\uFF08v6.18.37\uFF09**: \`"enabled": false\` \u3067\u3082\u5404ID\u3068\u3057\u304D\u3044\u5024\u306F\u4FDD\u5B58\u3055\u308C\u307E\u3059\u3002\u30D1\u30C3\u30C1\u3067\u306F \`{ "autoLipSync": { "enabled": false } }\` \u3060\u3051\u9001\u308C\u3070\u6B62\u307E\u308A\u3001\u5272\u308A\u5F53\u3066\u306F\u6B8B\u308A\u307E\u3059\uFF08ON\u306B\u623B\u3059\u3068\u304D\u3082 \`{ "enabled": true }\` \u3060\u3051\u3067\u53EF\uFF09\u3002\u30E1\u30A4\u30F3\u30DC\u30FC\u30AB\u30EB\u3067\u306F\u306A\u3044\u30AD\u30E3\u30E9\uFF08\u30D0\u30C3\u30AF\u30C0\u30F3\u30B5\u30FC\u7B49\uFF09\u306F\u53E3\u30D1\u30AF\u3092OFF\u306B\u3057\u3001\`assetSwaps\` \u3067\u53E3\u306E\u5F62\u3092\u5207\u308A\u66FF\u3048\u308B\u306E\u304C\u304A\u3059\u3059\u3081\u3067\u3059\u3002
    - **\u30D4\u30DC\u30C3\u30C8\u56DE\u8EE2\u8EF8 (v6.2.0)**: \`transform.anchorX\` / \`transform.anchorY\`\uFF08\`-50\`\u301C\`+50\`%\uFF09\u3067\u30D1\u30FC\u30C4\u306E\u56DE\u8EE2\u30FB\u62E1\u5927\u8EF8\u3092\u30AA\u30D5\u30BB\u30C3\u30C8\u53EF\u80FD\u3002
    - **\u8868\u60C5\u30D7\u30EA\u30BB\u30C3\u30C8 (v6.3.0)**: \u89AA\u30EA\u30B0\u306B \`"expressions": [{ "id": "expr-smile", "name": "\u7B11\u9854", "parts": { "part-eyes": "eye_smile", "part-mouth": "mouth_smile" } }]\` \u3092\u4FDD\u6301\u53EF\u80FD\u3002
@@ -2081,13 +2976,69 @@ ${AI_ASSET_ADD_GUIDE_MD}
 - **MIDI\u30B9\u30C6\u30FC\u30B8\u30AF\u30EA\u30C3\u30D7**: \u7D20\u6750\u304C MIDI \u306E\u30AF\u30EA\u30C3\u30D7\u306B\u306F \`isMidiStage: true\` \u3092\u4ED8\u3051\u3001\u4EFB\u610F\u3067 \`midiStageOffset\`\uFF08\u66F2\u6642\u523B\u306E\u305A\u3089\u3057\u79D2\u3001\u65E2\u5B9A0\uFF09\u3092\u6307\u5B9A\u3067\u304D\u308B\u3002\u63CF\u753B\u3055\u308C\u308B\u66F2\u6642\u523B\u306F\u300C\u7D76\u5BFE\u6642\u523B \u2212 startTime + midiStageOffset\u300D\u3002\u7D75\u306F 1920\xD71080\uFF0816:9\uFF09\u306E\u6F14\u594F\u753B\u9762\u3067\u3001\u901A\u5E38\u306E\u753B\u50CF\u30AF\u30EA\u30C3\u30D7\u3068\u540C\u3058\u304F fitMode / transform / keyframes / blendMode \u304C\u52B9\u304F\u3002
 - **\u30D1\u30FC\u30C8\u306E\u30B0\u30EB\u30FC\u30D7\u756A\u53F7**: 0=\u30C8\u30E9\u30F3\u30DA\u30C3\u30C8\u30011=\u9375\u76E4\u30012=\u30D9\u30FC\u30B9\u30013=\u5F26\u30FB\u5408\u5531\u30014=\u7B1B\u30FB\u30B7\u30F3\u30BB\u30015=\u30AE\u30BF\u30FC\u30016=\u9418\u30FB\u30C6\u30A3\u30F3\u30D1\u30CB\u30017=\u30C9\u30E9\u30E0\u3002\u30DF\u30E5\u30FC\u30C8\u3057\u305F\u30B0\u30EB\u30FC\u30D7\u306F\u6620\u50CF\u3067\u3082\u8868\u793A\u3055\u308C\u305A\u3001\u30D9\u30A4\u30AF\u97F3\u304B\u3089\u3082\u6D88\u3048\u308B\uFF08\u9023\u52D5\uFF09\u3002
 - **\u4E92\u63DB**: \u5F62\u5F0F\u30D0\u30FC\u30B8\u30E7\u30F3\u306F 3.0.0\u3002\u65E7\u7248\uFF08\u301Cv7.0.40\uFF09\u306F \`kind: "midi"\` \u3092\u77E5\u3089\u305A .mid \u3092\u97F3\u58F0\u30C7\u30B3\u30FC\u30C9\u3057\u3088\u3046\u3068\u3057\u3066\u8AAD\u307F\u8FBC\u307F\u306B\u5931\u6557\u3059\u308B\u3002\u97F3\u6E90\u30D5\u30A1\u30A4\u30EB\u30E1\u30A4\u30F3\u306E\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u306F\u5F93\u6765\u3069\u304A\u308A\u3002
-- **\u97F3\u6E90\u30D0\u30F3\u30AF (v8.1.1\u301C)**: \u30D9\u30A4\u30AF\u306B\u4F7F\u3046 SF2 \u30D0\u30F3\u30AF\u306F\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u306B\u542B\u307E\u308C\u306A\u3044\u7AEF\u672B\u30ED\u30FC\u30AB\u30EB\u306E\u767B\u9332\uFF08\u8A2D\u5B9A\u306E\u300CMIDI\u97F3\u6E90\u30D0\u30F3\u30AF\u300D\u3067 .sf2 \u3092\u4E00\u5EA6\u767B\u9332\u3059\u308B\u3068\u7AEF\u672B\u5185\u306B\u4FDD\u6301\u3055\u308C\u308B\uFF09\u3002\u672A\u767B\u9332\u3067\u30B5\u30FC\u30D0\u30FC\u306B\u3082\u97F3\u6E90\u304C\u7121\u3044\u74B0\u5883\u3067\u306F\u30D9\u30A4\u30AF\u304C\u7406\u7531\u3064\u304D\u3067\u5931\u6557\u3059\u308B\u3002AI \u306F\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u3084\u30D1\u30C3\u30C1\u3067\u30D0\u30F3\u30AF\u3092\u6271\u3048\u306A\u3044\uFF08\u5229\u7528\u8005\u306B\u8A2D\u5B9A\u753B\u9762\u3067\u306E\u767B\u9332\u3092\u6848\u5185\u3059\u308B\u3053\u3068\uFF09\u3002MIDI\u30B9\u30C6\u30FC\u30B8\u306E\u80CC\u666F\u753B \`midiBg: "night"\` \u3082\u7AEF\u672B\u5185\u767B\u9332\u306E\u753B\u50CF\u3092\u6307\u3057\u3001\u672A\u767B\u9332\u306A\u3089\u80CC\u666F\u306A\u3057\u3067\u63CF\u304B\u308C\u308B\u3002
+- **\u97F3\u6E90\u30D0\u30F3\u30AF (v8.1.1\u301C)**: \u30D9\u30A4\u30AF\u306B\u4F7F\u3046 SF2 \u30D0\u30F3\u30AF\u306F\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u306B\u542B\u307E\u308C\u306A\u3044\u3002\u89E3\u6C7A\u9806\u306F\u300C\u7AEF\u672B\u5185\u767B\u9332\uFF08\u8A2D\u5B9A\u306E\u300CMIDI\u97F3\u6E90\u30D0\u30F3\u30AF\u300D\u3067 .sf2 \u3092\u4E00\u5EA6\u767B\u9332\u3059\u308B\u3068\u7AEF\u672B\u5185\u306B\u4FDD\u6301\u3055\u308C\u308B\uFF09\u2192 \u81EA\u5206\u306E\u30B5\u30FC\u30D0\u30FC\u306E assets/nocturne/ \u2192 \u30D0\u30FC\u30DF\u30EA\u30AA\u30F3\u30CF\u30D6\u306E\u5171\u901A\u7D20\u6750 /shared/TimGM6mb.sf2\uFF08v8.1.2\u301C\uFF09\u300D\u3067\u3001\u3069\u3053\u306B\u3082\u7121\u3051\u308C\u3070\u30D9\u30A4\u30AF\u304C\u7406\u7531\u3064\u304D\u3067\u5931\u6557\u3059\u308B\u3002AI \u306F\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u3084\u30D1\u30C3\u30C1\u3067\u30D0\u30F3\u30AF\u3092\u6271\u3048\u306A\u3044\uFF08\u5229\u7528\u8005\u306B\u8A2D\u5B9A\u753B\u9762\u3067\u306E\u767B\u9332\u3092\u6848\u5185\u3059\u308B\u3053\u3068\uFF09\u3002MIDI\u30B9\u30C6\u30FC\u30B8\u306E\u80CC\u666F\u753B \`midiBg: "night"\` \u3082\u540C\u3058\u89E3\u6C7A\u9806\uFF08/shared/night.png \u307E\u3067\uFF09\u3067\u3001\u3069\u3053\u306B\u3082\u7121\u3051\u308C\u3070\u80CC\u666F\u306A\u3057\u3067\u63CF\u304B\u308C\u308B\u3002
 
 ### v8.0.1 \u67A0\u7DDA\uFF0B\u30C9\u30ED\u30C3\u30D7\u30B7\u30E3\u30C9\u30A6\uFF08frameStyle\uFF09
 - **\u5BFE\u8C61**: \u753B\u50CF\u30FB\u52D5\u753B\u30FBMIDI\u30B9\u30C6\u30FC\u30B8\u306E\u30AF\u30EA\u30C3\u30D7\u306E\u307F\u3002\u30C6\u30AD\u30B9\u30C8\u30FB\u56F3\u5F62\u30AF\u30EA\u30C3\u30D7\u306B\u4ED8\u3044\u305F \`frameStyle\` \u306F\u8AAD\u307F\u8FBC\u307F\u6642\u306B\u8B66\u544A\u3057\u3066\u7121\u8996\u3055\u308C\u308B\u3002
 - **\u9805\u76EE**: \`borderWidth\`\uFF080\u301C64px\uFF09/ \`borderColor\`\uFF08\`#rrggbb\`\uFF09/ \`borderRadius\`\uFF080\u301C128px\uFF09/ \`shadowBlur\`\uFF080\u301C128px\uFF09/ \`shadowOffsetX\`\u30FB\`shadowOffsetY\`\uFF08-256\u301C256px\uFF09/ \`shadowColor\`\uFF08\`rgba()\` \u53EF\uFF09\u3002\u7BC4\u56F2\u5916\u306F\u30AF\u30E9\u30F3\u30D7\u3055\u308C\u3001\u8272\u304C\u4E0D\u6B63\u306A\u5834\u5408\u306F\u8B66\u544A\u306E\u3046\u3048\u65E2\u5B9A\u8272\u306B\u306A\u308B\u3002
 - **\u63CF\u753B**: \u5F71 \u2192 \u672C\u4F53\uFF08borderRadius \u3067\u89D2\u4E38\u306B\u30AF\u30EA\u30C3\u30D7\uFF09\u2192 \u67A0\u7DDA\uFF08\u77E9\u5F62\u306E\u5185\u5074\uFF09\u306E\u9806\u3002\u30D7\u30EC\u30D3\u30E5\u30FC\u30FB\u66F8\u304D\u51FA\u3057\u30FB\u30D7\u30EC\u30A4\u30E4\u30FC\u30E2\u30FC\u30C9\u3067\u540C\u3058\u63CF\u753B\uFF08renderer \u5171\u901A\uFF09\u3002\u5F71\u306E\u307C\u304B\u3057\u306F iPhone Safari \u3067\u3082\u52B9\u304F\u7D4C\u8DEF\u3067\u4F5C\u308B\u3002
 - **\u4E92\u63DB**: \u5F62\u5F0F\u30D0\u30FC\u30B8\u30E7\u30F3\u306F 3.0.0 \u306E\u307E\u307E\u3002\`frameStyle\` \u3092\u4F7F\u3063\u3066\u3044\u306A\u3044\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u306E\u4FDD\u5B58\u30D0\u30A4\u30C8\u306F v8.0.0 \u3068\u4E00\u81F4\u3059\u308B\u3002\u4F7F\u3063\u305F\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u3092 v8.0.0 \u4EE5\u524D\u3067\u958B\u304F\u3068 \`frameStyle\` \u306F\u7121\u8996\u3055\u308C\u3001\u4FDD\u5B58\u3057\u76F4\u3059\u3068\u6D88\u3048\u308B\u3002
+
+### v8.1.3 \u30D4\u30AF\u30BB\u30EB\u51E6\u7406\u30D5\u30A3\u30EB\u30BF\u30FC\uFF08filters \u8FFD\u52A0\u9805\u76EE\uFF09
+- **\u9805\u76EE**: \`grayscale\`\uFF080\u301C100%\uFF09/ \`sepia\`\uFF080\u301C100%\uFF09/ \`invert\`\uFF080\u301C100%\uFF09/ \`temperature\`\uFF08\u8272\u6E29\u5EA6 -100\u301C+100\u3001+\u3067\u6696\u8272\uFF09/ \`vignette\`\uFF08\u5468\u8FBA\u6E1B\u5149 0\u301C100%\uFF09/ \`pixelate\`\uFF08\u30E2\u30B6\u30A4\u30AF\u306E\u30D6\u30ED\u30C3\u30AF 0\u301C40px\uFF09/ \`glow\`\uFF08\u767A\u5149 0\u301C100%\uFF09/ \`posterize\`\uFF08\u968E\u8ABF\u6570 2\u301C16\u30010 \u3067\u7121\u52B9\uFF09/ \`grain\`\uFF08\u30D5\u30A3\u30EB\u30E0\u30B0\u30EC\u30A4\u30F3 0\u301C100%\uFF09\u3002\`filters\` \u3068 \`keyframes[].filters\` \u306E\u4E21\u65B9\u306B\u66F8\u3051\u3001KF \u88DC\u9593\u306B\u5BFE\u5FDC\u3059\u308B\u3002\u65E2\u5B9A\u5024\u306E\u9805\u76EE\u306F\u4FDD\u5B58\u6642\u306B\u843D\u3061\u308B\u3002
+- **\u63CF\u753B**: \u5168\u3066\u30D4\u30AF\u30BB\u30EB\u51E6\u7406\u3067\u5B9F\u73FE\u3059\u308B\u305F\u3081 iPhone Safari \u3067\u3082\u52B9\u304D\u3001\u30D7\u30EC\u30D3\u30E5\u30FC\u3068\u66F8\u304D\u51FA\u3057\u3067\u540C\u3058\u7D75\u306B\u306A\u308B\u3002grain \u306F\u30D5\u30EC\u30FC\u30E0\u756A\u53F7\u3092\u30B7\u30FC\u30C9\u306B\u3057\u305F\u6C7A\u5B9A\u7684\u30CE\u30A4\u30BA\u3002\u65E2\u5B58\u306E \`blur\` \u3082\u3001ctx.filter \u304C\u52B9\u304B\u306A\u3044\u74B0\u5883\u3067\u306F\u540C\u3058\u30D4\u30AF\u30BB\u30EB\u51E6\u7406\u7D4C\u8DEF\uFF08\u307C\u304B\u3057\u57FA\u76E4\uFF09\u3067\u63CF\u304B\u308C\u308B\u3002
+- **\u4E92\u63DB**: \u5F62\u5F0F\u30D0\u30FC\u30B8\u30E7\u30F3\u306F 3.0.0 \u306E\u307E\u307E\u3002\u65B0\u30D5\u30A3\u30EB\u30BF\u30FC\u3092\u4F7F\u3063\u3066\u3044\u306A\u3044\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u306E\u4FDD\u5B58\u30D0\u30A4\u30C8\u306F v8.1.2 \u3068\u4E00\u81F4\u3059\u308B\u3002\u4F7F\u3063\u305F\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u3092 v8.1.2 \u4EE5\u524D\u3067\u958B\u304F\u3068\u65B0\u30D5\u30A3\u30EB\u30BF\u30FC\u306F\u7121\u8996\u3055\u308C\u3001\u4FDD\u5B58\u3057\u76F4\u3059\u3068\u6D88\u3048\u308B\u3002
+
+### v8.1.3 \u3059\u308A\u30AC\u30E9\u30B9\uFF08\u80CC\u666F\u307C\u304B\u3057 backdropBlur\uFF09
+- **\u5BFE\u8C61**: \u5168\u30AF\u30EA\u30C3\u30D7\u7A2E\u5225\uFF08\u753B\u50CF\u30FB\u52D5\u753B\u30FBMIDI\u30B9\u30C6\u30FC\u30B8\u30FB\u30C6\u30AD\u30B9\u30C8\u30FB\u56F3\u5F62\uFF09\u3002
+- **\u9805\u76EE**: \`backdropBlur: { "px": 0\u301C40, "tint": 0\u301C100 }\`\u3002px \u306F\u80CC\u5F8C\u306E\u307C\u304B\u3057\u91CF\u3001tint \u306F\u4E73\u767D\u30C6\u30A3\u30F3\u30C8\u306E\u5F37\u3055\u3002px \u304C 0 \u306E\u3068\u304D\u306F\u4FDD\u5B58\u6642\u306B\u9805\u76EE\u3054\u3068\u843D\u3061\u308B\u3002\u5DEE\u5206\u30D1\u30C3\u30C1\u3067\u306F\u30AD\u30FC\u5358\u4F4D\u30DE\u30FC\u30B8\u3001\`backdropBlur: null\` \u3067\u9664\u53BB\u3002
+- **\u63CF\u753B**: \u4E0B\u5C64\u30B9\u30CA\u30C3\u30D7\u30B7\u30E7\u30C3\u30C8 \u2192 \u307C\u304B\u3057 \u2192 \u30AF\u30EA\u30C3\u30D7\u5F62\u72B6\uFF08frameStyle \u306E borderRadius \u306B\u8FFD\u5F93\uFF09\u3067\u30AF\u30EA\u30C3\u30D7\u3057\u3066\u623B\u3059 \u2192 \u30C6\u30A3\u30F3\u30C8 \u2192 \u672C\u4F53\u306E\u9806\u3002\u30D7\u30EC\u30D3\u30E5\u30FC\u30FB\u66F8\u304D\u51FA\u3057\u3067\u540C\u3058\u63CF\u753B\uFF08renderer \u5171\u901A\uFF09\u3002
+- **\u4E92\u63DB**: \u5F62\u5F0F\u30D0\u30FC\u30B8\u30E7\u30F3\u306F 3.0.0 \u306E\u307E\u307E\u3002\u4F7F\u3063\u3066\u3044\u306A\u3044\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u306E\u4FDD\u5B58\u30D0\u30A4\u30C8\u306F v8.1.2 \u3068\u4E00\u81F4\u3059\u308B\u3002\u4F7F\u3063\u305F\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u3092 v8.1.2 \u4EE5\u524D\u3067\u958B\u304F\u3068\u7121\u8996\u3055\u308C\u3001\u4FDD\u5B58\u3057\u76F4\u3059\u3068\u6D88\u3048\u308B\u3002
+
+### v8.1.6 \u30B3\u30DE\u843D\u3068\u3057\uFF08posterizeFps\uFF09\u30FB\u30C6\u30AD\u30B9\u30C8\u306E\u30CF\u30FC\u30C9\u30B7\u30E3\u30C9\u30A6\u30FB\u5E7E\u4F55\u5B66\u30EF\u30A4\u30D7\u30FB\u62CD\u9023\u52D5\uFF08beatMod\uFF09
+- **\u30B3\u30DE\u843D\u3068\u3057 \`posterizeFps\`**: \u30AF\u30EA\u30C3\u30D7\u306E\u4EFB\u610F\u9805\u76EE\uFF08\u6570\u5024 \`1\`\u301C\`60\`\u3001\u4F8B: \`8\` / \`12\` / \`15\` / \`24\`\uFF09\u3002KF\u88DC\u9593\uFF08transform / opacity / filters\uFF09\u3068 \`transitionIn\` \u306E\u9032\u884C\u304C \`floor(t \xD7 fps) / fps\` \u306E\u968E\u6BB5\u72B6\u306B\u8A55\u4FA1\u3055\u308C\u308B\u3002\u30D7\u30EC\u30D3\u30E5\u30FC\u3068\u66F8\u304D\u51FA\u3057\u3067\u540C\u3058\u7D75\u306B\u306A\u308B\u3002\u672A\u8A2D\u5B9A\u306E\u3068\u304D\u306F\u4FDD\u5B58\u6642\u306B\u9805\u76EE\u3054\u3068\u843D\u3061\u308B\u3002\u5DEE\u5206\u30D1\u30C3\u30C1\u3067\u306F\u6570\u5024\u3067\u4E0A\u66F8\u304D\u3001\`posterizeFps: null\` \u3067\u9664\u53BB\u3002
+- **\u30C6\u30AD\u30B9\u30C8\u306E\u30CF\u30FC\u30C9\u30B7\u30E3\u30C9\u30A6**: \`textStyle\` \u306E\u4EFB\u610F\u9805\u76EE \`shadowOffsetX\` / \`shadowOffsetY\`\uFF08\`-256\`\u301C\`256\`px\uFF09\u3068 \`shadowColor\`\uFF08\`#rrggbb\` / \`rgba()\`\u3001\u7701\u7565\u6642 \`rgba(0,0,0,0.55)\`\uFF09\u3002\u307C\u304B\u3057\u306A\u3057\u306E\u30AA\u30D5\u30BB\u30C3\u30C8\u5F71\u304C\u6587\u5B57\uFF08\u30EB\u30D3\u542B\u3080\uFF09\u306E\u80CC\u5F8C\u306B\u4ED8\u304D\u3001\u30AF\u30EA\u30C3\u30D7\u306E\u5909\u5F62\u306B\u8FFD\u5F93\u3059\u308B\u3002\u30D0\u30CA\u30FC/\u30D0\u30C3\u30B8\u306E\u7BB1\u306B\u306F\u4ED8\u304B\u306A\u3044\u3002\u4E21\u30AA\u30D5\u30BB\u30C3\u30C8\u304C \`0\` \u306E\u3068\u304D\u306F\u4FDD\u5B58\u6642\u306B\u9805\u76EE\u3054\u3068\u843D\u3061\u308B\u3002\u753B\u50CF\u30FB\u52D5\u753B\u30AF\u30EA\u30C3\u30D7\u306E\u540C\u7B49\u8868\u73FE\u306F \`frameStyle\` \u306E \`shadowOffsetX/Y\` + \`shadowBlur: 0\`\u3002
+- **\u5E7E\u4F55\u5B66\u30EF\u30A4\u30D7**: \`transitionIn\` \u306B \`"wipeDiagonal"\`\uFF08\u5DE6\u4E0A\u304B\u3089\u53F3\u4E0B\u3078\u306E\u659C\u3081\u30EF\u30A4\u30D7\uFF09/ \`"irisCircle"\`\uFF08\u4E2D\u5FC3\u304B\u3089\u5E83\u304C\u308B\u5186\u5F62\u30A2\u30A4\u30EA\u30B9\uFF09/ \`"wipeDots"\`\uFF08\u30CF\u30FC\u30D5\u30C8\u30FC\u30F3\u306E\u30C9\u30C3\u30C8\u304C\u80B2\u3063\u3066\u958B\u304F\uFF09\u3092\u8FFD\u52A0\u3002\u9032\u884C\u306F \`transitionDuration\` \u3068\u30A4\u30FC\u30B8\u30F3\u30B0\uFF08easeOut\uFF09\u306B\u5F93\u3044\u3001\u30AF\u30EA\u30C3\u30D7\u306E\u5909\u5F62\u30FB\u30DE\u30B9\u30AF\u306B\u8FFD\u5F93\u3059\u308B\u3002\u30D7\u30EC\u30D3\u30E5\u30FC\u30FB\u66F8\u304D\u51FA\u3057\u30FBAI\u78BA\u8A8D\u7528\uFF08fastMode\uFF09\u3067\u540C\u3058\u7D75\u306B\u306A\u308B\u3002
+- **\u62CD\u9023\u52D5 \`beatMod\`**: \u30AF\u30EA\u30C3\u30D7\u306E\u4EFB\u610F\u9805\u76EE \`{ "type": "bounce" | "pulse" | "spin", "amount": \u6570\u5024, "perBeat": 1\u301C16\uFF08\u7701\u7565\u66421\uFF09 }\`\u3002\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u306E \`bpm\` / \`beatOffset\` \u306E\u62CD\u30B0\u30EA\u30C3\u30C9\u306B\u540C\u671F\u3059\u308B\u3002\`bounce\`: \u62CD\u3054\u3068\u306B\u7E26\u3078\u8DF3\u306D\u308B\uFF08amount \u306F px\u3001\`0\`\u301C\`400\`\u3001\u7701\u7565\u6642 \`24\`\uFF09\u3002\`pulse\`: \u62CD\u3054\u3068\u306B\u62E1\u7E2E\u304C\u81A8\u3089\u3093\u3067\u623B\u308B\uFF08amount \u306F %\u3001\`0\`\u301C\`200\`\u3001\u7701\u7565\u6642 \`20\`\uFF09\u3002\`spin\`: \u62CD\u3054\u3068\u306B\u56DE\u8EE2\u304C\u7D2F\u7A4D\uFF08amount \u306F \u5EA6/\u62CD\u3001\`-720\`\u301C\`720\`\u3001\u7701\u7565\u6642 \`90\`\u3001\u30AF\u30EA\u30C3\u30D7\u958B\u59CB\u304B\u3089\u306E\u7D4C\u904E\u62CD\u6570\u3067\u7D2F\u7A4D\uFF09\u3002\u6C7A\u5B9A\u7684\u3067\u30D7\u30EC\u30D3\u30E5\u30FC\u3068\u66F8\u304D\u51FA\u3057\u304C\u4E00\u81F4\u3059\u308B\u3002\u672A\u8A2D\u5B9A\u30FBtype \u4E0D\u6B63\u306E\u3068\u304D\u306F\u4FDD\u5B58\u6642\u306B\u9805\u76EE\u3054\u3068\u843D\u3061\u308B\u3002\u5DEE\u5206\u30D1\u30C3\u30C1\u3067\u306F\u30AD\u30FC\u5358\u4F4D\u30DE\u30FC\u30B8\u3001\`beatMod: null\` \u3067\u9664\u53BB\u3002
+- **\u30AC\u30A4\u30C9\u306E\u66F8\u304D\u65B9\u5909\u66F4**: LLM_GUIDE.md \u5192\u982D\u306B\u300C\u7D20\u6750\u306E\u7A2E\u5225\uFF08\u753B\u50CF\uFF0F\u52D5\u753B\uFF0F\u97F3\u58F0\uFF0FMIDI\uFF09\u300D\u306E\u7BC0\u3092\u65B0\u8A2D\u3057\u3001\u52D5\u753B\u30AF\u30EA\u30C3\u30D7\u306E\u5BFE\u5FDC\uFF081\u30AF\u30EA\u30C3\u30D7\u6700\u592710\u79D2\u30FB\u6700\u5927120\u30D5\u30EC\u30FC\u30E0\u306E\u62BD\u51FA\u30D5\u30EC\u30FC\u30E0\u5217\u30FB\u9577\u3044\u6620\u50CF\u306F\u8907\u6570\u30AF\u30EA\u30C3\u30D7\u306B\u5206\u5272\uFF09\u3092\u660E\u8A18\u3057\u305F\u3002\u30C7\u30FC\u30BF\u5F62\u5F0F\u306E\u5909\u66F4\u3067\u306F\u306A\u3044\u3002
+- **\u4E92\u63DB**: \u5F62\u5F0F\u30D0\u30FC\u30B8\u30E7\u30F3\u306F 3.0.0 \u306E\u307E\u307E\u3002\u65B0\u9805\u76EE\u3092\u4F7F\u3063\u3066\u3044\u306A\u3044\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u306E\u4FDD\u5B58\u30D0\u30A4\u30C8\u306F v8.1.5 \u3068\u4E00\u81F4\u3059\u308B\uFF08\`_guide\` \u306E transitionIn \u5217\u6319\u306F v7.0.33 \u306E easing \u3068\u540C\u3058\u4F5C\u6CD5\u3067\u3001\u5B9F\u969B\u306B\u4F7F\u308F\u308C\u3066\u3044\u308B\u30EF\u30A4\u30D7\u3060\u3051\u304C\u8DB3\u3055\u308C\u308B\uFF09\u3002\u4F7F\u3063\u305F\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u3092 v8.1.5 \u4EE5\u524D\u3067\u958B\u304F\u3068\u65B0\u9805\u76EE\u306F\u7121\u8996\u3055\u308C\u3001\u4FDD\u5B58\u3057\u76F4\u3059\u3068\u6D88\u3048\u308B\u3002
+
+### v8.1.7 \u30A8\u30D5\u30A7\u30AF\u30C8\u30BB\u30C3\u30C8\uFF08\u540D\u524D\u4ED8\u304D\u30FB\u9806\u5E8F\u4ED8\u304D\u3001\u30C6\u30AD\u30B9\u30C8\uFF0F\u753B\u50CF\uFF0F\u52D5\u753B\u5171\u901A\uFF09
+
+- **\u5165\u53E3**: \u30AF\u30EA\u30C3\u30D7\u76F4\u4E0B \`effectSet: "\u540D\u524D"\` \u306E1\u5C5E\u6027\u3060\u3051\uFF08\`textStyle\` \u306E\u4E2D\u3067\u306F\u306A\u3044\uFF09\u3002\u7D44\u307F\u8FBC\u307F\u300C\u30D1\u30C1\u30F3\u30B3\u30D5\u30A9\u30F3\u30C8\u5316\u300D\u300C\u592A\u30D5\u30C1\u5B57\u5E55\u300D\u300C\u7DB2\u70B9\u30EC\u30C8\u30ED\u300D\u300C\u30B9\u30C6\u30C3\u30AB\u30FC\u5316\u300D\u300C\u30BC\u30EA\u30FC\u5316\u300D\u3002\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u5B9A\u7FA9\u306F\u30C8\u30C3\u30D7\u30EC\u30D9\u30EB \`effectSets: { \u540D\u524D: [{type, ...}, ...] }\` \u3067\u3001\u540C\u540D\u306F\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u5B9A\u7FA9\u304C\u7D44\u307F\u8FBC\u307F\u306B\u52DD\u3064\u3002\u672A\u77E5\u306E\u540D\u524D\u306F\u8B66\u544A\u3057\u3066\u30BB\u30C3\u30C8\u306A\u3057\u3067\u63CF\u304D\u3001\u672A\u77E5\u306E type \u3068\u7A2E\u5225\u306B\u5408\u308F\u306A\u3044 type \u306F\u8B66\u544A\u3057\u3066\u305D\u306E1\u3064\u3060\u3051\u98DB\u3070\u3059\u3002
+- **\u578B\u30EC\u30B8\u30B9\u30C8\u30EA**: \`letterSpacing\`\uFF08\u30C6\u30AD\u30B9\u30C8\u3001value -20\u301C60\uFF09/ \`weightBoost\`\uFF08\u30C6\u30AD\u30B9\u30C8\u3001amount 0\u301C100\u3001SDF\u3067\u592A\u3089\u305B\u308B\u3002100\u3067\u7D040.08em\uFF09/ \`dilate\`\uFF08\u753B\u50CF\u30FB\u52D5\u753B\u3001amount 0\u301C48\u3001\u4EFB\u610Fcolor\uFF09/ \`halftone\`\uFF08\u5168\u7A2E\u5225\u3001scale 3\u301C40\u3001\u5185\u5074\u3060\u3051\u306E\u30C9\u30C3\u30C8\u6697\u307F\uFF09/ \`outline\`\u30FB\`outline2\`\uFF08\u5168\u7A2E\u5225\u3001width 0\u301C48 + color\uFF09/ \`shadow\`\uFF08\u5168\u7A2E\u5225\u3001dx/dy -256\u301C256 + color\uFF09/ \`grayscale\`\u30FB\`sepia\`\u30FB\`invert\`\u30FB\`vignette\`\u30FB\`glow\`\u30FB\`grain\`\uFF08\u753B\u50CF\u30FB\u52D5\u753B\u3001amount 0\u301C100\uFF09/ \`temperature\`\uFF08-100\u301C100\uFF09/ \`pixelate\`\uFF080\u301C40\uFF09/ \`posterize\`\uFF08levels 2\u301C16\uFF09/ \`blur\`\uFF080\u301C40\uFF09/ \`silhouette\`\uFF08color + strength 0\u301C100\uFF09/ \`jellyWobble\`\uFF08\u5168\u7A2E\u5225\u3001amplitude 0\u301C40 + frequency 0\u301C8\u3001\u4EFB\u610FbeatSync\uFF09/ \`wave\`\uFF08\u5168\u7A2E\u5225\u3001amplitude 0\u301C80 + wavelength 16\u301C800 + speed -4\u301C4\uFF09\u3002\`strokeWidth\` \u306E\u4E0A\u9650\u306F24\u219248px\u3002
+- **\u9806\u5E8F**: \u753B\u50CF\u30FB\u52D5\u753B\u3067\u306F\u5217\u306E\u9806\u306B\u73FE\u5728\u306E\u7D75\u3078\u9069\u7528\u3059\u308B\uFF08wave \u3092\u7E01\u53D6\u308A\u306E\u524D\u306B\u7F6E\u3051\u3070\u6CE2\u6253\u3063\u305F\u8F2A\u90ED\u3078\u7E01\u53D6\u308A\u304C\u4ED8\u304F\uFF09\u3002\u30C6\u30AD\u30B9\u30C8\u3067\u306F letterSpacing / weightBoost \u304C\u7D44\u7248\u3068\u5B57\u5F62\u3092\u6C7A\u3081\u3001halftone \u306F\u5857\u308A\u5185\u3060\u3051\u3001\u5F71\u2192\u4E8C\u91CD\u7E01\u53D6\u308A\u2192\u7E01\u53D6\u308A\u2192\u5857\u308A\u306E\u9806\u3067\u5408\u6210\u3057\u3001\u540C\u3058\u578B\u306F\u5F8C\u52DD\u3061\u3002\u5909\u5F62\u306F\u30AF\u30EA\u30C3\u30D7\u30ED\u30FC\u30AB\u30EB\u6642\u523B\u306E\u6C7A\u5B9A\u7684\u95A2\u6570\u3002\u30BB\u30C3\u30C8\u304C\u7121\u3044\u30AF\u30EA\u30C3\u30D7\u306F\u5F93\u6765\u306E\u56FA\u5B9A\u30D5\u30A3\u30EB\u30BF\u30FC\u7D4C\u8DEF\u306E\u307E\u307E\u3002\u30BB\u30C3\u30C8\u306B\u66F8\u304B\u308C\u305F\u578B\u306F\u5F93\u6765\u9805\u76EE\u3088\u308A\u512A\u5148\u3055\u308C\u4E8C\u91CD\u9069\u7528\u3055\u308C\u306A\u3044\u3002
+- **\u30EC\u30B7\u30D4**: \u30D1\u30C1\u30F3\u30B3\u30D5\u30A9\u30F3\u30C8\u5316 = [letterSpacing -4, weightBoost 60, halftone 7, outline 32 #000000, outline2 8 #ffffff, shadow 10/12 #000000]\u3002\u30B9\u30C6\u30C3\u30AB\u30FC\u5316 = [outline 16 #ffffff, outline2 5 #111827, shadow 10/12 rgba(0,0,0,0.45)]\u3002\u30BC\u30EA\u30FC\u5316 = [jellyWobble 14/1.6, wave 5/90/1.2, outline 10 #ffffff, outline2 4 #111827, shadow 8/10 rgba(0,0,0,0.45)]\u3002
+- **\u4E92\u63DB**: \u5F62\u5F0F\u30D0\u30FC\u30B8\u30E7\u30F3\u306F 3.0.0 \u306E\u307E\u307E\u3002\`effectSet\` \u3082 \`effectSets\` \u3082\u7121\u3044\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u306E\u4FDD\u5B58\u30D0\u30A4\u30C8\u306F v8.1.6 \u3068\u4E00\u81F4\u3059\u308B\u3002\u30D1\u30C3\u30C1\u3067\u306F\u30AF\u30EA\u30C3\u30D7\u306E \`effectSet\` \u306F\u6587\u5B57\u5217\u4E0A\u66F8\u304D\u30FB\`null\` \u9664\u53BB\u3001\u30C8\u30C3\u30D7\u30EC\u30D9\u30EB \`effectSets\` \u306F\u540D\u524D\u5358\u4F4D\u4E0A\u66F8\u304D\u30FB\`null\` \u524A\u9664\u3002v8.1.6 \u4EE5\u524D\u3067\u958B\u304F\u3068\u7121\u8996\u3055\u308C\u3001\u4FDD\u5B58\u3057\u76F4\u3059\u3068\u6D88\u3048\u308B\u3002
+
+
+### v8.1.9 \u30A8\u30D5\u30A7\u30AF\u30C8\u5236\u4F5C\uFF08\u30A8\u30D5\u30A7\u30AF\u30C8\u30BB\u30C3\u30C8\u306E\u624B\u52D5\u4F5C\u6210\u30FB\u767B\u9332UI\uFF09
+
+- **\u5165\u53E3**: \u4E0A\u90E8\u30E1\u30CB\u30E5\u30FC\u300C\u30A8\u30D5\u30A7\u30AF\u30C8\u5236\u4F5C\u300D\u3002\u7D44\u307F\u8FBC\u307F\u30D7\u30EA\u30BB\u30C3\u30C8\u306F\u8AAD\u307F\u53D6\u308A\u5C02\u7528\u3067\u3001\u300C\u8907\u88FD\u3057\u3066\u7DE8\u96C6\u300D\u3067\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u5B9A\u7FA9\uFF08\u30C8\u30C3\u30D7\u30EC\u30D9\u30EB \`effectSets\`\uFF09\u3078\u8907\u88FD\u3059\u308B\u3002\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u5B9A\u7FA9\u306F\u65B0\u898F\u4F5C\u6210\u30FB\u7DE8\u96C6\u30FB\u524A\u9664\u3067\u304D\u3001\u767B\u9332\u5F8C\u306F\u30AF\u30EA\u30C3\u30D7\u306E \`effectSet\` \u30D4\u30C3\u30AB\u30FC\u306B\u3059\u3050\u51FA\u308B\u3002JSON\u5F62\u5F0F\u306F v8.1.7 \u306E\u307E\u307E\u3002
+- **\u7DE8\u96C6**: \u540D\u524D\uFF0B\u9806\u5E8F\u4ED8\u304D\u30A8\u30D5\u30A7\u30AF\u30C8\u5217\u3002\u8FFD\u52A0\u306F\u6587\u5B57\u5C02\u7528\uFF0F\u5171\u901A\uFF0F\u753B\u50CF\u30FB\u52D5\u753B\uFF0F\u5909\u5F62\u306E\u30B0\u30EB\u30FC\u30D7\u304B\u3089\u9078\u3073\u3001\u4E0A\u4E0B\u30DC\u30BF\u30F3\u3067\u4E26\u3079\u66FF\u3048\u3001\u5916\u3059\u3053\u3068\u3082\u3067\u304D\u308B\u3002\u30D1\u30E9\u30E1\u30FC\u30BF\u5165\u529B\u6B04\u306F \`effectSets.js\` \u306E\u30EC\u30B8\u30B9\u30C8\u30EA\u5B9A\u7FA9\u304B\u3089\u751F\u6210\u3057\u3001\u691C\u8A3C\u30FB\u30AC\u30A4\u30C9\u306E\u30EC\u30B8\u30B9\u30C8\u30EA\u8868\u3068\u540C\u3058\u5B9A\u7FA9\u3092\u4F7F\u3046\u3002
+- **\u30D7\u30EC\u30D3\u30E5\u30FC**: \u30B5\u30F3\u30D7\u30EB\u6587\u5B57\u3068\u5207\u308A\u629C\u304D\u753B\u50CF\u3078\u672C\u63CF\u753B\u7D4C\u8DEF\uFF08\`renderStageFrame\`\uFF09\u3067\u4EEE\u30BB\u30C3\u30C8\u3092\u9069\u7528\u3059\u308B\u3002\u5909\u5F62\u306F\u30A2\u30CB\u30E1\u30FC\u30B7\u30E7\u30F3\u3057\u3001\u30E2\u30FC\u30C0\u30EB\u3092\u9589\u3058\u308B\u3068\u6B62\u307E\u308B\u3002\u4EEE\u30BB\u30C3\u30C8\u306F\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u72B6\u614B\u3078\u4FDD\u5B58\u3055\u308C\u306A\u3044\u3002
+- **\u6539\u540D\u30FB\u524A\u9664**: \u6539\u540D\u4FDD\u5B58\u3067\u306F\u65E7\u540D\u3092\u53C2\u7167\u3059\u308B\u30AF\u30EA\u30C3\u30D7\u3092\u65B0\u540D\u3078\u8FFD\u5F93\u3055\u305B\u308B\u3002\u53C2\u7167\u304C\u3042\u308B\u30BB\u30C3\u30C8\u306E\u524A\u9664\u306F\u4EF6\u6570\u3092\u51FA\u3057\u3066\u78BA\u8A8D\u3057\u3001\u53C2\u7167\u30AF\u30EA\u30C3\u30D7\u81EA\u4F53\u306F\u66F8\u304D\u63DB\u3048\u306A\u3044\uFF08\u672A\u77E5\u540D\u524D\u306E\u8B66\u544A\uFF0B\u30BB\u30C3\u30C8\u306A\u3057\u63CF\u753B\uFF09\u3002\u540C\u540D\u306E\u7D44\u307F\u8FBC\u307F\u304C\u3042\u308B\u5834\u5408\u306F\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u5B9A\u7FA9\u304C\u512A\u5148\u3055\u308C\u308B\u65E8\u3092\u8868\u793A\u3059\u308B\u3002\u4F5C\u6210\u30FB\u7DE8\u96C6\u30FB\u8907\u88FD\u30FB\u524A\u9664\u30FBJSON\u7DE8\u96C6\u306F Undo / Redo \u5BFE\u8C61\u3002
+- **\u4E92\u63DB**: \u5F62\u5F0F\u30D0\u30FC\u30B8\u30E7\u30F3\u306F 3.0.0 \u306E\u307E\u307E\u3002\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u5B9A\u7FA9\u3092\u4F7F\u3063\u3066\u3044\u306A\u3044\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u306E\u4FDD\u5B58\u30D0\u30A4\u30C8\u306F v8.1.8 \u3068\u4E00\u81F4\u3059\u308B\u3002
+
+### v8.1.8 \u4FDD\u5B58\u30D5\u30A1\u30A4\u30EB\u540D\u306E\u30D9\u30FC\u30B9\uFF08fileNameBase\uFF09
+
+- **\u9805\u76EE**: \u30C8\u30C3\u30D7\u30EC\u30D9\u30EB\u306E\u4EFB\u610F\u6587\u5B57\u5217 \`fileNameBase: "neko-jelly"\`\u3002\u66F8\u304F\u3068\u4FDD\u5B58\u30D5\u30A1\u30A4\u30EB\u540D\u304C\u3059\u3079\u3066\u3053\u306E\u30D9\u30FC\u30B9\u3067\u59CB\u307E\u308B: \u901A\u5E38\u4FDD\u5B58 \`{\u30D9\u30FC\u30B9}_{YYYYMMDD_HHMM}.zip\`\u3001project.json \u5358\u4F53 \`{\u30D9\u30FC\u30B9}_{YYYYMMDD_HHMM}.json\`\u3001\u30B0\u30EB\u30FC\u30D7\u5206\u5272\u4FDD\u5B58\u3082\u540C\u3058\u5F62\u3001AI\u5171\u6709\u7528\u306E\u6642\u9593\u5206\u5272\u30D1\u30FC\u30C8\u306F \`{\u30D9\u30FC\u30B9}_part{n}of{N}_{\u958B\u59CB\u79D2}-{\u7D42\u4E86\u79D2}s.zip\`\uFF08\u30D1\u30FC\u30C8\u30FB\u6642\u9593\u306E\u63A5\u5C3E\u8F9E\u306F\u6B8B\u308B\uFF09\u3002\u533A\u9593\u5207\u308A\u51FA\u3057\u3082 \`{\u30D9\u30FC\u30B9}_{\u65E5\u6642}.zip\`\u3002
+- **\u6B63\u898F\u5316**: \u30D1\u30B9\u533A\u5207\u308A\u3068 \`<>:"/\\|?*\`\u30FB\u5236\u5FA1\u6587\u5B57\u306F\u9664\u53BB\uFF0F\u9023\u7D9A\u306F \`_\` \u5316\u3001\u7A7A\u767D\u3082 \`_\` \u5316\u3001\u5148\u982D\u30FB\u672B\u5C3E\u306E \`_\` \u306F\u843D\u3068\u3057\u300164\u6587\u5B57\u3067\u5207\u308B\u3002\u65E5\u672C\u8A9E\u306F\u305D\u306E\u307E\u307E\u4F7F\u3048\u308B\u3002\u6B63\u898F\u5316\u5F8C\u306B\u7A7A\u306A\u3089\u672A\u8A2D\u5B9A\u3068\u540C\u3058\u6271\u3044\u3002
+- **\u672A\u8A2D\u5B9A\u6642**: \u5F93\u6765\u3069\u304A\u308A \`vermilion_project_{\u65E5\u6642}.zip\` / \`vermilion_modular_{\u65E5\u6642}.zip\`\uFF08\u30B0\u30EB\u30FC\u30D7\u5206\u5272\uFF09/ \`vermilion_project_{\u65E5\u6642}.json\` \u3067\u3001\u9805\u76EE\u81EA\u4F53\u3082\u4FDD\u5B58\u3055\u308C\u306A\u3044\uFF08\u4FDD\u5B58\u30D0\u30A4\u30C8\u306F v8.1.7 \u3068\u4E00\u81F4\uFF09\u3002
+- **\u30D1\u30C3\u30C1**: \u30C8\u30C3\u30D7\u30EC\u30D9\u30EB \`fileNameBase\` \u306B\u6587\u5B57\u5217\u3067\u4E0A\u66F8\u304D\u3001\`null\`\uFF08\u307E\u305F\u306F\u7A7A\u6587\u5B57\uFF09\u3067\u9664\u53BB\u3002\u66F8\u304B\u308C\u3066\u3044\u306A\u3044\u30D1\u30C3\u30C1\u3067\u306F\u73FE\u5728\u306E\u5024\u3092\u4FDD\u3064\u3002\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u3092\u65B0\u898F\u306B\u4F5C\u308BAI\u306F\u3001\u5185\u5BB9\u304C\u5206\u304B\u308B\u30D9\u30FC\u30B9\u540D\uFF08\u66F2\u540D\u30FB\u4F5C\u54C1\u540D\uFF09\u3092\u6700\u521D\u304B\u3089\u5165\u308C\u308B\u3053\u3068\u3002
+- **\u8AAD\u8FBC\u6642\u306E\u7A2E\u307E\u304D**: project.json \u306B \`fileNameBase\` \u304C\u7121\u304F\u3001\u958B\u3044\u305F\u30D5\u30A1\u30A4\u30EB\u540D\u304C \`vermilion_project_\` / \`vermilion_modular_\` \u5F62\u5F0F\u3067\u306A\u3044\u5834\u5408\u306F\u3001\u30D5\u30A1\u30A4\u30EB\u540D\u304B\u3089\u62E1\u5F35\u5B50\u30FB\u672B\u5C3E\u306E \`_YYYYMMDD_HHMM\`\u30FB\u5206\u5272\u30D1\u30FC\u30C8\u63A5\u5C3E\u8F9E \`_part{n}of{N}_...\` \u3092\u843D\u3068\u3057\u305F\u3082\u306E\u304C\u30D9\u30FC\u30B9\u306E\u521D\u671F\u5024\u306B\u306A\u308B\uFF08\u4FDD\u5B58\u30E1\u30CB\u30E5\u30FC\u306B\u898B\u3048\u308B\u5F62\u3067\u5165\u308A\u3001\u7DE8\u96C6\u30FB\u6D88\u53BB\u3067\u304D\u308B\uFF09\u3002project.json \u306B\u66F8\u304B\u308C\u3066\u3044\u308C\u3070\u305D\u3061\u3089\u304C\u52DD\u3064\u3002
+- **\u4E92\u63DB**: \u5F62\u5F0F\u30D0\u30FC\u30B8\u30E7\u30F3\u306F 3.0.0 \u306E\u307E\u307E\u3002v8.1.7 \u4EE5\u524D\u3067\u958B\u304F\u3068\u7121\u8996\u3055\u308C\u3001\u4FDD\u5B58\u3057\u76F4\u3059\u3068\u6D88\u3048\u308B\u3002
+
+### v8.1.5 \u5206\u5272ZIP\u306E\u4E00\u62EC\u30AA\u30FC\u30D7\u30F3
+- **\u7A93\u53E3**: \u8AAD\u8FBC\u30E1\u30CB\u30E5\u30FC\u300C\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u300D\u2192\u300C\u5206\u5272ZIP\u3092\u307E\u3068\u3081\u3066\u958B\u304F\u300D\u3002AI\u5171\u6709\u7528\u306E\u6642\u9593\u5206\u5272\u30D1\u30FC\u30C8\uFF08catalog.json \u3068 splitInfo \u3092\u6301\u3064\u5358\u4F53\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8ZIP\uFF09\u3092\u8907\u6570\u9078\u629E\u3059\u308B\u3068\u3001\u672C\u4F53\u304C\u7167\u5408\u30FB\u6574\u5217\u30FB\u9023\u7D50\u3057\u30661\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u3068\u3057\u3066\u958B\u304F\uFF08\u5229\u7528\u8005\u304C\u753B\u9762\u304B\u3089\u9078\u3076\u64CD\u4F5C\u3067\u3001AI \u304C\u30D1\u30C3\u30C1\u3067\u64CD\u4F5C\u3059\u308B\u5BFE\u8C61\u3067\u306F\u306A\u3044\uFF09\u3002
+- **\u7167\u5408**: \u540C\u4E00\u30BB\u30C3\u30C8\u306E\u5224\u5B9A\u306F\u30D5\u30A1\u30A4\u30EB\u540D\u3067\u306F\u306A\u304F catalog.json \u306E\u5168\u4F53\u60C5\u5831\uFF08\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u540D\u30FB\u97F3\u6E90\u8981\u7D04\u30FB\u5168\u7D20\u6750\u306EID/\u7A2E\u5225/\u30B5\u30A4\u30BA\u30FB\u30AF\u30EA\u30C3\u30D7\u7DCF\u6570\u30FB\u5206\u5272\u7DCF\u6570\uFF09\u3067\u884C\u3046\u3002catalog \u3068 project.json \u306E splitInfo \u304C\u4E00\u81F4\u3057\u306A\u3044\u30D5\u30A1\u30A4\u30EB\u3001\u5225\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u306E\u30D1\u30FC\u30C8\u3001\u91CD\u8907\u30D1\u30FC\u30C8\u3001\u30AB\u30BF\u30ED\u30B0\u4E0D\u6574\u5408\u306E\u30D1\u30FC\u30C8\u306F\u958B\u304B\u305A\u3001\u7406\u7531\u3064\u304D\u3067\u9664\u5916\u3055\u308C\u308B\u3002\u30D1\u30FC\u30C8\u304C\u6B20\u3051\u3066\u3044\u308B\u5834\u5408\u306F\u4E0D\u8DB3\u30D1\u30FC\u30C8\u3068\u5143\u306E\u6642\u9593\u7BC4\u56F2\u3092\u8868\u793A\u3057\u3001\u300C\u3042\u308B\u5206\u3060\u3051\u3067\u958B\u304F\uFF0F\u4E2D\u6B62\u300D\u3092\u5229\u7528\u8005\u304C\u9078\u3076\uFF08\u6B20\u3051\u305F\u6642\u9593\u5E2F\u306F\u9023\u7D50\u6642\u306B\u8A70\u3081\u3066\u7E4B\u304C\u308A\u3001\u5B8C\u4E86\u901A\u77E5\u306B\u3082\u660E\u793A\u3055\u308C\u308B\uFF09\u3002
+- **\u9023\u7D50\u306E\u610F\u5473\u8AD6**: \u30D1\u30FC\u30C8\u306F1\u3064\u305A\u3064\u8AAD\u307F\u8FBC\u3093\u3067\u9023\u7D50\u3059\u308B\uFF08\u5168\u30D1\u30FC\u30C8\u540C\u6642\u5C55\u958B\u306F\u3057\u306A\u3044\uFF09\u3002\u540C\u3058\u7D20\u6750\u30FB\u30B5\u30E0\u30CD\u30A4\u30EB\u30FB\u30EA\u30D5\u30A1\u30EC\u30F3\u30B9\u306F\u540C\u4E00\u5B9F\u4F53\u3068\u3057\u30661\u3064\u306B\u7D71\u5408\u3055\u308C\u3001\u30B0\u30EB\u30FC\u30D7\u306F\u5143\u306EID\u3067\u518D\u4F1A\u3059\u308B\u3002\u5883\u754C\u3067\u5207\u308C\u305F\u30AF\u30EA\u30C3\u30D7\u306F\u5F93\u6765\u306E\u9023\u7D50\u3068\u540C\u3058\u304F\u5225\u30AF\u30EA\u30C3\u30D7\u3068\u3057\u3066\u6B8B\u308B\u3002\u9023\u7D50\u5F8C\u306E\u97F3\u6E90\u306F\u30D1\u30FC\u30C8\u97F3\u6E90\u306E\u533A\u9593\u30C1\u30A7\u30FC\u30F3\u306B\u306A\u308A\u3001\u7DCF\u5C3A\u306F\u30D5\u30EC\u30FC\u30E0\u5883\u754C\u3076\u3093\u6700\u5927\u3067\u30D1\u30FC\u30C8\u6570\xD7\u7D041\u30D5\u30EC\u30FC\u30E0\u305A\u308C\u308B\u3053\u3068\u304C\u3042\u308B\u3002
+- **\u4E92\u63DB**: \u5F62\u5F0F\u30D0\u30FC\u30B8\u30E7\u30F3\u306F 3.0.0 \u306E\u307E\u307E\u3002\u4FDD\u5B58\u30D0\u30A4\u30C8\u306F v8.1.4 \u3068\u4E00\u81F4\u3059\u308B\uFF08\u4FDD\u5B58\u7D4C\u8DEF\u306B\u306F\u89E6\u308C\u3066\u3044\u306A\u3044\uFF09\u3002
+
+### v8.1.4 \u516C\u5F0F\u30B5\u30F3\u30D7\u30EB\uFF08\u30CF\u30D6\u9023\u643A\uFF09
+- **\u7A93\u53E3**: \u8AAD\u8FBC\u30E1\u30CB\u30E5\u30FC\u300C\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u300D\u2192\u300C\u516C\u5F0F\u30B5\u30F3\u30D7\u30EB\u300D\u3002\u30D0\u30FC\u30DF\u30EA\u30AA\u30F3\u30CF\u30D6 v1.4.8 \u306E \`GET ?api=samples\`\uFF08\u65E2\u5B9A\u306E\u30CF\u30D6\u30D9\u30FC\u30B9\u306F location.origin \u306E\u30EB\u30FC\u30C8\uFF09\u304B\u3089\u4E00\u89A7\u3092\u53D6\u5F97\u3057\u3001\u9078\u629E\u3059\u308B\u3068\u901A\u5E38\u306E\u30EA\u30E2\u30FC\u30C8ZIP\u8AAD\u8FBC\u3068\u540C\u3058\u7D4C\u8DEF\u3067\u958B\u304F\u3002\u5FDC\u7B54\u5F62\u5F0F\u306F \`{"version":1,"samples":[{"title","file","size","updated","url"}]}\` \u3067\u3001url \u306F\u30CF\u30D6\u30D9\u30FC\u30B9\u76F8\u5BFE\u3002
+- **\u6027\u8CEA**: \u8AAD\u307F\u53D6\u308A\u5C02\u7528\u306E\u5C0E\u7DDA\u3002\u958B\u3044\u305F\u30B5\u30F3\u30D7\u30EB\u306E\u7DE8\u96C6\u306F\u7AEF\u672B\u5074\u306E\u81EA\u52D5\u4FDD\u5B58\u306B\u6B8B\u308B\u3060\u3051\u3067\u3001\u30CF\u30D6\u3078\u306F\u66F8\u304D\u623B\u3055\u308C\u306A\u3044\u3002\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u30FB\u30D1\u30C3\u30C1\u306E\u30C7\u30FC\u30BF\u5F62\u5F0F\u3068\u306F\u7121\u95A2\u4FC2\u3067\u3001AI \u304C\u30D1\u30C3\u30C1\u3067\u64CD\u4F5C\u3059\u308B\u5BFE\u8C61\u3067\u306F\u306A\u3044\uFF08\u5229\u7528\u8005\u304C\u753B\u9762\u304B\u3089\u9078\u3076\u3082\u306E\uFF09\u3002
+- **\u4E92\u63DB**: \u5F62\u5F0F\u30D0\u30FC\u30B8\u30E7\u30F3\u306F 3.0.0 \u306E\u307E\u307E\u3002\u4FDD\u5B58\u30D0\u30A4\u30C8\u306F v8.1.3 \u3068\u4E00\u81F4\u3059\u308B\u3002\u30CF\u30D6\u304C\u7121\u3044\u30FB\u65E7\u30CF\u30D6\uFF08v1.4.7\u4EE5\u524D\uFF09\u306E\u74B0\u5883\u3067\u306F\u4E00\u89A7\u53D6\u5F97\u304C\u7406\u7531\u3064\u304D\u3067\u5931\u6557\u3059\u308B\u3060\u3051\u3067\u3001\u4ED6\u306E\u6A5F\u80FD\u306B\u5F71\u97FF\u3057\u306A\u3044\u3002
 
 ### v8.1.0 \u30B9\u30C6\u30FC\u30B8\u30B5\u30A4\u30BA
 - **\u30B9\u30C6\u30FC\u30B8\u5BF8\u6CD5**: \`stage.width\` / \`stage.height\`\uFF08\u540416\u301C4096\u3001\u65E2\u5B9A 720\xD71280\uFF09\u304C\u5EA7\u6A19\u7CFB\u306E\u6B63\u3002\u5EA7\u6A19\u306F\u30B9\u30C6\u30FC\u30B8\u5BF8\u6CD5\u306B\u5BFE\u3059\u308B\u4E2D\u5FC3\u539F\u70B9\u306E\u8AD6\u7406\u5EA7\u6A19\u3067\u3001\u66F8\u304D\u51FA\u3057\u89E3\u50CF\u5EA6\u306F\u30B9\u30C6\u30FC\u30B8\u306B\u5BFE\u3059\u308B\u500D\u7387\u306B\u3059\u304E\u306A\u3044\u3002MIDI\u30B9\u30C6\u30FC\u30B8\u306E\u7D75\u306F\u5F93\u6765\u3069\u304A\u308A 1920\xD71080 \u306E\u7D20\u6750\u3068\u3057\u3066 fit \u3055\u308C\u308B\uFF08\u30B9\u30C6\u30FC\u30B8\u5BF8\u6CD5\u306B\u306F\u4F9D\u5B58\u3057\u306A\u3044\uFF09\u3002
@@ -2096,7 +3047,7 @@ ${AI_ASSET_ADD_GUIDE_MD}
 
 `;
 
-// src/glBlur.js?ver=8.1.1
+// src/glBlur.js?ver=8.2.0
 var nativeFilterOk = null;
 function canvasBlurFilterSupported(makeCanvas2) {
   if (nativeFilterOk !== null) return nativeFilterOk;
@@ -2416,7 +3367,1594 @@ function canvasBlurRegion(src, r, blurPx) {
   return { canvas: C.canvas, sx: 0, sy: 0, sw: w, sh: h, pad, scale };
 }
 
-// src/renderer.js?ver=8.1.1
+// src/assetMorph.js?ver=8.2.0
+var SWAP_MORPH_DEFAULT_SEC = 0.2;
+var SWAP_MORPH_MIN_SEC = 0.03;
+var SWAP_MORPH_MAX_SEC = 3;
+var clampNum3 = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+function normalizeSwapMorph(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const d = Number(raw.duration);
+  const out = {
+    enabled: raw.enabled === true,
+    duration: Number.isFinite(d) && d > 0 ? clampNum3(d, SWAP_MORPH_MIN_SEC, SWAP_MORPH_MAX_SEC) : SWAP_MORPH_DEFAULT_SEC,
+    easing: raw.easing === "linear" ? "linear" : "smooth"
+  };
+  if (raw.follow === false) out.follow = false;
+  return out;
+}
+var WORK_MAX = 128;
+var WORK_MIN = 20;
+var FLOW_SMOOTHNESS = 0.4;
+function packMorphSource(data, w, h) {
+  let x0 = w;
+  let y0 = h;
+  let x1 = -1;
+  let y1 = -1;
+  for (let y = 0; y < h; y++) {
+    let o = y * w * 4 + 3;
+    for (let x = 0; x < w; x++, o += 4) {
+      if (data[o] > 8) {
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        y1 = y;
+      }
+    }
+  }
+  if (x1 < 0) return { empty: true, width: w, height: h, bytes: 0 };
+  x0 = Math.max(0, x0 - 1);
+  y0 = Math.max(0, y0 - 1);
+  x1 = Math.min(w - 1, x1 + 1);
+  y1 = Math.min(h - 1, y1 + 1);
+  const cw = x1 - x0 + 1;
+  const ch = y1 - y0 + 1;
+  const pw = cw + 2;
+  const ph = ch + 2;
+  const p32 = new Uint32Array(pw * ph);
+  for (let y = 0; y < ch; y++) {
+    let o = ((y + y0) * w + x0) * 4;
+    let q = (y + 1) * pw + 1;
+    for (let x = 0; x < cw; x++, o += 4, q++) {
+      const a = data[o + 3];
+      if (a === 0) continue;
+      if (a === 255) p32[q] = (data[o] | data[o + 1] << 8 | data[o + 2] << 16 | 4278190080) >>> 0;
+      else {
+        const r = (data[o] * a + 127) / 255;
+        const g = (data[o + 1] * a + 127) / 255;
+        const b = (data[o + 2] * a + 127) / 255;
+        p32[q] = (r & 255 | (g & 255) << 8 | (b & 255) << 16 | a << 24) >>> 0;
+      }
+    }
+  }
+  return { empty: false, width: w, height: h, p32, pw, ph, ox: x0 - 1, oy: y0 - 1, bounds: { x: x0, y: y0, w: cw, h: ch }, bytes: p32.byteLength };
+}
+var CH = 4;
+function samplePlanes(px, rect, W, H) {
+  const out = new Float32Array(W * H * CH);
+  const { p32, pw: sw, ph: sh, ox, oy } = px;
+  const kx = rect.w / W;
+  const ky = rect.h / H;
+  const nx = clampNum3(Math.ceil(kx), 1, 8);
+  const ny = clampNum3(Math.ceil(ky), 1, 8);
+  const div = 1 / (nx * ny * 255);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
+      for (let j = 0; j < ny; j++) {
+        const syf = rect.y - oy + (y + (j + 0.5) / ny) * ky - 0.5;
+        const sy = Math.floor(syf);
+        if (sy < 0 || sy >= sh - 1) continue;
+        const fy = syf - sy;
+        for (let i = 0; i < nx; i++) {
+          const sxf = rect.x - ox + (x + (i + 0.5) / nx) * kx - 0.5;
+          const sx = Math.floor(sxf);
+          if (sx < 0 || sx >= sw - 1) continue;
+          const fx = sxf - sx;
+          const o2 = sy * sw + sx;
+          const w11 = fx * fy;
+          const w10 = fx - w11;
+          const w01 = fy - w11;
+          const w00 = 1 - fx - fy + w11;
+          const c0 = p32[o2];
+          const c1 = p32[o2 + 1];
+          const c2 = p32[o2 + sw];
+          const c3 = p32[o2 + sw + 1];
+          r += (c0 & 255) * w00 + (c1 & 255) * w10 + (c2 & 255) * w01 + (c3 & 255) * w11;
+          g += (c0 >>> 8 & 255) * w00 + (c1 >>> 8 & 255) * w10 + (c2 >>> 8 & 255) * w01 + (c3 >>> 8 & 255) * w11;
+          b += (c0 >>> 16 & 255) * w00 + (c1 >>> 16 & 255) * w10 + (c2 >>> 16 & 255) * w01 + (c3 >>> 16 & 255) * w11;
+          a += (c0 >>> 24) * w00 + (c1 >>> 24) * w10 + (c2 >>> 24) * w01 + (c3 >>> 24) * w11;
+        }
+      }
+      const o = (y * W + x) * CH;
+      const bg = 0.5 * (1 - a * div);
+      out[o] = r * div + bg;
+      out[o + 1] = g * div + bg;
+      out[o + 2] = b * div + bg;
+      out[o + 3] = a * div;
+    }
+  }
+  return out;
+}
+function halve(src, W, H) {
+  const w = Math.max(1, Math.round(W / 2));
+  const h = Math.max(1, Math.round(H / 2));
+  const out = new Float32Array(w * h * CH);
+  for (let y = 0; y < h; y++) {
+    const ya = Math.min(H - 1, Math.floor(y * H / h));
+    const yb = Math.min(H - 1, Math.max(ya, Math.ceil((y + 1) * H / h) - 1));
+    for (let x = 0; x < w; x++) {
+      const xa = Math.min(W - 1, Math.floor(x * W / w));
+      const xb = Math.min(W - 1, Math.max(xa, Math.ceil((x + 1) * W / w) - 1));
+      const n = (yb - ya + 1) * (xb - xa + 1);
+      for (let c = 0; c < CH; c++) {
+        let s = 0;
+        for (let yy = ya; yy <= yb; yy++) for (let xx = xa; xx <= xb; xx++) s += src[(yy * W + xx) * CH + c];
+        out[(y * w + x) * CH + c] = s / n;
+      }
+    }
+  }
+  return { p: out, W: w, H: h };
+}
+function gradients(p, W, H) {
+  const gx = new Float32Array(W * H * CH);
+  const gy = new Float32Array(W * H * CH);
+  for (let y = 0; y < H; y++) {
+    const yu = y > 0 ? y - 1 : 0;
+    const yd = y < H - 1 ? y + 1 : H - 1;
+    for (let x = 0; x < W; x++) {
+      const xl = x > 0 ? x - 1 : 0;
+      const xr = x < W - 1 ? x + 1 : W - 1;
+      for (let c = 0; c < CH; c++) {
+        const o = (y * W + x) * CH + c;
+        gx[o] = (p[(y * W + xr) * CH + c] - p[(y * W + xl) * CH + c]) * 0.5;
+        gy[o] = (p[(yd * W + x) * CH + c] - p[(yu * W + x) * CH + c]) * 0.5;
+      }
+    }
+  }
+  return { gx, gy };
+}
+function refineLevel(A, B, W, H, u, v, { warps, sweeps, alpha }) {
+  const n = W * H;
+  const ga = gradients(A, W, H);
+  const gb = gradients(B, W, H);
+  const a11 = new Float32Array(n);
+  const a12 = new Float32Array(n);
+  const a22 = new Float32Array(n);
+  const b1 = new Float32Array(n);
+  const b2 = new Float32Array(n);
+  const du = new Float32Array(n);
+  const dv = new Float32Array(n);
+  const wx = new Float32Array(n);
+  const wy = new Float32Array(n);
+  const EPS_D = 0.03 * 0.03;
+  const EPS_S = 0.15 * 0.15;
+  for (let k = 0; k < warps; k++) {
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        const ax = clampNum3(x - u[i], 0, W - 1);
+        const ay = clampNum3(y - v[i], 0, H - 1);
+        const bx = clampNum3(x + u[i], 0, W - 1);
+        const by = clampNum3(y + v[i], 0, H - 1);
+        const ax0 = Math.min(W - 1, ax | 0);
+        const ay0 = Math.min(H - 1, ay | 0);
+        const bx0 = Math.min(W - 1, bx | 0);
+        const by0 = Math.min(H - 1, by | 0);
+        const ax1 = Math.min(W - 1, ax0 + 1);
+        const ay1 = Math.min(H - 1, ay0 + 1);
+        const bx1 = Math.min(W - 1, bx0 + 1);
+        const by1 = Math.min(H - 1, by0 + 1);
+        const afx = ax - ax0;
+        const afy = ay - ay0;
+        const bfx = bx - bx0;
+        const bfy = by - by0;
+        const w00 = (1 - afx) * (1 - afy);
+        const w10 = afx * (1 - afy);
+        const w01 = (1 - afx) * afy;
+        const w11 = afx * afy;
+        const z00 = (1 - bfx) * (1 - bfy);
+        const z10 = bfx * (1 - bfy);
+        const z01 = (1 - bfx) * bfy;
+        const z11 = bfx * bfy;
+        const a00 = (ay0 * W + ax0) * CH;
+        const a10 = (ay0 * W + ax1) * CH;
+        const a01 = (ay1 * W + ax0) * CH;
+        const a11i = (ay1 * W + ax1) * CH;
+        const b00 = (by0 * W + bx0) * CH;
+        const b10 = (by0 * W + bx1) * CH;
+        const b01 = (by1 * W + bx0) * CH;
+        const b11 = (by1 * W + bx1) * CH;
+        let s11 = 0;
+        let s12 = 0;
+        let s22 = 0;
+        let t1 = 0;
+        let t2 = 0;
+        let e2 = 0;
+        for (let c = 0; c < CH; c++) {
+          const r = z00 * B[b00 + c] + z10 * B[b10 + c] + z01 * B[b01 + c] + z11 * B[b11 + c] - (w00 * A[a00 + c] + w10 * A[a10 + c] + w01 * A[a01 + c] + w11 * A[a11i + c]);
+          const gX = z00 * gb.gx[b00 + c] + z10 * gb.gx[b10 + c] + z01 * gb.gx[b01 + c] + z11 * gb.gx[b11 + c] + w00 * ga.gx[a00 + c] + w10 * ga.gx[a10 + c] + w01 * ga.gx[a01 + c] + w11 * ga.gx[a11i + c];
+          const gY = z00 * gb.gy[b00 + c] + z10 * gb.gy[b10 + c] + z01 * gb.gy[b01 + c] + z11 * gb.gy[b11 + c] + w00 * ga.gy[a00 + c] + w10 * ga.gy[a10 + c] + w01 * ga.gy[a01 + c] + w11 * ga.gy[a11i + c];
+          e2 += r * r;
+          const nrm = 1 / (gX * gX + gY * gY + 0.01);
+          s11 += gX * gX * nrm;
+          s12 += gX * gY * nrm;
+          s22 += gY * gY * nrm;
+          t1 += gX * r * nrm;
+          t2 += gY * r * nrm;
+        }
+        const psi = 1 / Math.sqrt(e2 + EPS_D);
+        const sc = psi * 0.1;
+        a11[i] = s11 * sc;
+        a12[i] = s12 * sc;
+        a22[i] = s22 * sc;
+        b1[i] = -t1 * sc;
+        b2[i] = -t2 * sc;
+        du[i] = 0;
+        dv[i] = 0;
+      }
+    }
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        if (x < W - 1) {
+          const p = u[i + 1] - u[i];
+          const q = v[i + 1] - v[i];
+          wx[i] = alpha / Math.sqrt(1 + (p * p + q * q) / EPS_S);
+        } else wx[i] = 0;
+        if (y < H - 1) {
+          const p = u[i + W] - u[i];
+          const q = v[i + W] - v[i];
+          wy[i] = alpha / Math.sqrt(1 + (p * p + q * q) / EPS_S);
+        } else wy[i] = 0;
+      }
+    }
+    const omega = 1.85;
+    for (let s = 0; s < sweeps; s++) {
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const i = y * W + x;
+          let sw = 0;
+          let su = 0;
+          let sv = 0;
+          if (x > 0) {
+            const w = wx[i - 1];
+            sw += w;
+            su += w * (u[i - 1] + du[i - 1]);
+            sv += w * (v[i - 1] + dv[i - 1]);
+          }
+          if (x < W - 1) {
+            const w = wx[i];
+            sw += w;
+            su += w * (u[i + 1] + du[i + 1]);
+            sv += w * (v[i + 1] + dv[i + 1]);
+          }
+          if (y > 0) {
+            const w = wy[i - W];
+            sw += w;
+            su += w * (u[i - W] + du[i - W]);
+            sv += w * (v[i - W] + dv[i - W]);
+          }
+          if (y < H - 1) {
+            const w = wy[i];
+            sw += w;
+            su += w * (u[i + W] + du[i + W]);
+            sv += w * (v[i + W] + dv[i + W]);
+          }
+          const nu = (b1[i] - a12[i] * dv[i] + su - sw * u[i]) / (a11[i] + sw + 1e-9);
+          du[i] += omega * (nu - du[i]);
+          const nv = (b2[i] - a12[i] * du[i] + sv - sw * v[i]) / (a22[i] + sw + 1e-9);
+          dv[i] += omega * (nv - dv[i]);
+        }
+      }
+    }
+    const lim = 1.5;
+    for (let i = 0; i < n; i++) {
+      u[i] += clampNum3(du[i], -lim, lim);
+      v[i] += clampNum3(dv[i], -lim, lim);
+    }
+  }
+}
+function upsampleField(u, W, H, w2, h2, k) {
+  const out = new Float32Array(w2 * h2);
+  for (let y = 0; y < h2; y++) {
+    const yf = clampNum3((y + 0.5) * H / h2 - 0.5, 0, H - 1);
+    const y0 = yf | 0;
+    const y1 = Math.min(H - 1, y0 + 1);
+    const fy = yf - y0;
+    for (let x = 0; x < w2; x++) {
+      const xf = clampNum3((x + 0.5) * W / w2 - 0.5, 0, W - 1);
+      const x0 = xf | 0;
+      const x1 = Math.min(W - 1, x0 + 1);
+      const fx = xf - x0;
+      out[y * w2 + x] = k * ((u[y0 * W + x0] * (1 - fx) + u[y0 * W + x1] * fx) * (1 - fy) + (u[y1 * W + x0] * (1 - fx) + u[y1 * W + x1] * fx) * fy);
+    }
+  }
+  return out;
+}
+function meanResidual(A, B, W, H, u, v) {
+  let sum = 0;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      const ax = Math.round(clampNum3(x - u[i], 0, W - 1));
+      const ay = Math.round(clampNum3(y - v[i], 0, H - 1));
+      const bx = Math.round(clampNum3(x + u[i], 0, W - 1));
+      const by = Math.round(clampNum3(y + v[i], 0, H - 1));
+      for (let c = 0; c < CH; c++) sum += Math.abs(A[(ay * W + ax) * CH + c] - B[(by * W + bx) * CH + c]);
+    }
+  }
+  return sum / (W * H * CH);
+}
+var rectUnion = (a, b) => {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
+};
+function solve(pxA, pxB, rectA, rectB, W, H, full) {
+  const pyr = [{ a: samplePlanes(pxA, rectA, W, H), b: samplePlanes(pxB, rectB, W, H), W, H }];
+  while (Math.max(pyr[pyr.length - 1].W, pyr[pyr.length - 1].H) > 18 && Math.min(pyr[pyr.length - 1].W, pyr[pyr.length - 1].H) > 7) {
+    const l = pyr[pyr.length - 1];
+    const a = halve(l.a, l.W, l.H);
+    const b = halve(l.b, l.W, l.H);
+    pyr.push({ a: a.p, b: b.p, W: a.W, H: a.H });
+  }
+  let u = null;
+  let v = null;
+  let pw = 0;
+  let ph = 0;
+  let score = 0;
+  const stop = full ? 0 : Math.max(0, pyr.length - 2);
+  for (let li = pyr.length - 1; li >= stop; li--) {
+    const l = pyr[li];
+    if (!u) {
+      u = new Float32Array(l.W * l.H);
+      v = new Float32Array(l.W * l.H);
+    } else {
+      u = upsampleField(u, pw, ph, l.W, l.H, l.W / pw);
+      v = upsampleField(v, pw, ph, l.W, l.H, l.H / ph);
+    }
+    refineLevel(l.a, l.b, l.W, l.H, u, v, { warps: li === 0 ? 5 : 10, sweeps: li === 0 ? 18 : 24, alpha: FLOW_SMOOTHNESS });
+    pw = l.W;
+    ph = l.H;
+    score = meanResidual(l.a, l.b, l.W, l.H, u, v);
+  }
+  return { u, v, W: pw, H: ph, score };
+}
+function buildMorphField(pxA, pxB, geoA, geoB) {
+  if (!pxA || !pxB || pxA.empty || pxB.empty) return null;
+  const ba = pxA.bounds;
+  const bb = pxB.bounds;
+  const toLocal = (r2, px, g) => ({
+    x: g.x + r2.x / px.width * g.w,
+    y: g.y + r2.y / px.height * g.h,
+    w: r2.w / px.width * g.w,
+    h: r2.h / px.height * g.h
+  });
+  const toPx = (r2, px, g) => ({
+    x: (r2.x - g.x) / g.w * px.width,
+    y: (r2.y - g.y) / g.h * px.height,
+    w: r2.w / g.w * px.width,
+    h: r2.h / g.h * px.height
+  });
+  const pad = (r2, k) => ({ x: r2.x - r2.w * k, y: r2.y - r2.h * k, w: r2.w * (1 + 2 * k), h: r2.h * (1 + 2 * k) });
+  const la = toLocal(ba, pxA, geoA);
+  const lb = toLocal(bb, pxB, geoB);
+  const un = rectUnion(la, lb);
+  const cands = [[pad(la, 0.06), pad(lb, 0.06)]];
+  const ix = Math.max(0, Math.min(la.x + la.w, lb.x + lb.w) - Math.max(la.x, lb.x));
+  const iy = Math.max(0, Math.min(la.y + la.h, lb.y + lb.h) - Math.max(la.y, lb.y));
+  const iou = ix * iy / Math.max(1e-9, la.w * la.h + lb.w * lb.h - ix * iy);
+  if (iou > 0.6 && iou < 0.97) cands.push([pad(un, 0.06), pad(un, 0.06)]);
+  const sizeFor = (ra, rb, max) => {
+    const w = (ra.w + rb.w) / 2;
+    const h = (ra.h + rb.h) / 2;
+    const pa = toPx(ra, pxA, geoA);
+    const pb = toPx(rb, pxB, geoB);
+    const srcMax = Math.max((pa.w + pb.w) / 2, (pa.h + pb.h) / 2);
+    const m = clampNum3(Math.min(max, srcMax), WORK_MIN, max);
+    const k = m / Math.max(w, h);
+    return [Math.max(8, Math.round(w * k)), Math.max(8, Math.round(h * k))];
+  };
+  let pick = cands[0];
+  if (cands.length > 1) {
+    let best = Infinity;
+    for (const c of cands) {
+      const [w, h] = sizeFor(c[0], c[1], 48);
+      const s = solve(pxA, pxB, toPx(c[0], pxA, geoA), toPx(c[1], pxB, geoB), w, h, false).score * (c[0].w * c[0].h + c[1].w * c[1].h);
+      if (s < best * 0.85) {
+        best = s;
+        pick = c;
+      }
+    }
+  }
+  const [W, H] = sizeFor(pick[0], pick[1], WORK_MAX);
+  const r = solve(pxA, pxB, toPx(pick[0], pxA, geoA), toPx(pick[1], pxB, geoB), W, H, true);
+  const gw = Math.min(W, Math.max(2, Math.round(W / 3)));
+  const gh = Math.min(H, Math.max(2, Math.round(H / 3)));
+  const u = upsampleField(smooth3(r.u, W, H), W, H, gw, gh, 1 / W);
+  const v = upsampleField(smooth3(r.v, W, H), W, H, gw, gh, 1 / H);
+  preventFolds(u, v, gw, gh);
+  return { ra: pick[0], rb: pick[1], gw, gh, u, v, score: r.score };
+}
+var FOLD_LIMIT = 0.62;
+function preventFolds(u, v, gw, gh) {
+  const mark = new Uint8Array(gw * gh);
+  for (let pass = 0; pass < 60; pass++) {
+    mark.fill(0);
+    let bad = 0;
+    const test = (i, k) => {
+      const d = Math.abs(u[k] - u[i]) * gw + Math.abs(v[k] - v[i]) * gh;
+      if (d > FOLD_LIMIT) {
+        mark[i] = 1;
+        mark[k] = 1;
+        bad++;
+      }
+    };
+    for (let y = 0; y < gh; y++) {
+      for (let x = 0; x < gw; x++) {
+        const i = y * gw + x;
+        if (x < gw - 1) test(i, i + 1);
+        if (y < gh - 1) test(i, i + gw);
+      }
+    }
+    if (!bad) return pass;
+    const su = smooth3(u, gw, gh);
+    const sv = smooth3(v, gw, gh);
+    for (let y = 0; y < gh; y++) {
+      for (let x = 0; x < gw; x++) {
+        const i = y * gw + x;
+        if (mark[i] || x > 0 && mark[i - 1] || x < gw - 1 && mark[i + 1] || y > 0 && mark[i - gw] || y < gh - 1 && mark[i + gw]) {
+          u[i] = su[i];
+          v[i] = sv[i];
+        }
+      }
+    }
+  }
+  return 60;
+}
+function smooth3(u, W, H) {
+  const out = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      let s = 0;
+      let n = 0;
+      for (let j = -1; j <= 1; j++) {
+        const yy = y + j;
+        if (yy < 0 || yy >= H) continue;
+        for (let i = -1; i <= 1; i++) {
+          const xx = x + i;
+          if (xx < 0 || xx >= W) continue;
+          const w = (i ? 1 : 2) * (j ? 1 : 2);
+          s += u[yy * W + xx] * w;
+          n += w;
+        }
+      }
+      out[y * W + x] = s / n;
+    }
+  }
+  return out;
+}
+function reverseMorphField(f) {
+  return { ...f, ra: f.rb, rb: f.ra, sign: -(f.sign || 1) };
+}
+function mapMorphPoint(f, t, x, y, out) {
+  const rx = f.ra.x + (f.rb.x - f.ra.x) * t;
+  const ry = f.ra.y + (f.rb.y - f.ra.y) * t;
+  const rw = f.ra.w + (f.rb.w - f.ra.w) * t;
+  const rh = f.ra.h + (f.rb.h - f.ra.h) * t;
+  const qx = (x - rx) / rw;
+  const qy = (y - ry) / rh;
+  const k = 2 * t - 1;
+  let px = qx;
+  let py = qy;
+  let du = 0;
+  let dv = 0;
+  const s = f.sign || 1;
+  const { gw, gh, u, v } = f;
+  for (let it = 0; it < 7; it++) {
+    let gx = px * gw - 0.5;
+    let gy = py * gh - 0.5;
+    gx = gx < 0 ? 0 : gx > gw - 1 ? gw - 1 : gx;
+    gy = gy < 0 ? 0 : gy > gh - 1 ? gh - 1 : gy;
+    const x0 = gx | 0;
+    const y0 = gy | 0;
+    const x1 = x0 < gw - 1 ? x0 + 1 : x0;
+    const y1 = y0 < gh - 1 ? y0 + 1 : y0;
+    const fx = gx - x0;
+    const fy = gy - y0;
+    const w00 = (1 - fx) * (1 - fy);
+    const w10 = fx * (1 - fy);
+    const w01 = (1 - fx) * fy;
+    const w11 = fx * fy;
+    du = s * (u[y0 * gw + x0] * w00 + u[y0 * gw + x1] * w10 + u[y1 * gw + x0] * w01 + u[y1 * gw + x1] * w11);
+    dv = s * (v[y0 * gw + x0] * w00 + v[y0 * gw + x1] * w10 + v[y1 * gw + x0] * w01 + v[y1 * gw + x1] * w11);
+    const nx = qx - k * du;
+    const ny = qy - k * dv;
+    if (it < 3) {
+      px = nx;
+      py = ny;
+    } else {
+      px = (px + nx) * 0.5;
+      py = (py + ny) * 0.5;
+    }
+  }
+  out[0] = f.ra.x + (px - du) * f.ra.w;
+  out[1] = f.ra.y + (py - dv) * f.ra.h;
+  out[2] = f.rb.x + (px + du) * f.rb.w;
+  out[3] = f.rb.y + (py + dv) * f.rb.h;
+  return out;
+}
+function morphLocalBounds(px, geo) {
+  if (!px || px.empty) return null;
+  const kx = geo.w / px.width;
+  const ky = geo.h / px.height;
+  return { x: geo.x + px.bounds.x * kx, y: geo.y + px.bounds.y * ky, w: px.bounds.w * kx, h: px.bounds.h * ky };
+}
+function warpBlend(dst, W, H, rect, layerA, layerB, wB, mapFn) {
+  const CELL = 8;
+  const nx = Math.max(1, Math.ceil(W / CELL));
+  const ny = Math.max(1, Math.ceil(H / CELL));
+  const nodes = new Float64Array((nx + 1) * (ny + 1) * 4);
+  const tmp = [0, 0, 0, 0];
+  const A = layerA && !layerA.px.empty && wB < 0.998 ? layerA : null;
+  const B = layerB && !layerB.px.empty && wB > 2e-3 ? layerB : null;
+  dst.fill(0);
+  if (!A && !B) return;
+  const kax = A ? A.px.width / A.geo.w : 0;
+  const kay = A ? A.px.height / A.geo.h : 0;
+  const kbx = B ? B.px.width / B.geo.w : 0;
+  const kby = B ? B.px.height / B.geo.h : 0;
+  for (let j = 0; j <= ny; j++) {
+    const yy = rect.y + Math.min(H, j * CELL) / H * rect.h;
+    for (let i = 0; i <= nx; i++) {
+      mapFn(rect.x + Math.min(W, i * CELL) / W * rect.w, yy, tmp);
+      const o = (j * (nx + 1) + i) * 4;
+      if (A) {
+        nodes[o] = ((tmp[0] - A.geo.x) * kax - 0.5 - A.px.ox) * 256;
+        nodes[o + 1] = ((tmp[1] - A.geo.y) * kay - 0.5 - A.px.oy) * 256;
+      }
+      if (B) {
+        nodes[o + 2] = ((tmp[2] - B.geo.x) * kbx - 0.5 - B.px.ox) * 256;
+        nodes[o + 3] = ((tmp[3] - B.geo.y) * kby - 0.5 - B.px.oy) * 256;
+      }
+    }
+  }
+  if (A) warpInto(dst, W, H, CELL, nx, ny, nodes, 0, A.px, 256, false);
+  if (B) {
+    if (!A) warpInto(dst, W, H, CELL, nx, ny, nodes, 2, B.px, 256, false);
+    else warpInto(dst, W, H, CELL, nx, ny, nodes, 2, B.px, Math.round(clampNum3(wB, 0, 1) * 256), true);
+  }
+  const n = W * H;
+  for (let i = 0; i < n; i++) {
+    const c = dst[i];
+    const a = c >>> 24;
+    if (a === 0) {
+      if (c) dst[i] = 0;
+    } else if (a < 255) {
+      const k = 255 / a;
+      const r = Math.min(255, (c & 255) * k + 0.5 | 0);
+      const g = Math.min(255, (c >>> 8 & 255) * k + 0.5 | 0);
+      const b = Math.min(255, (c >>> 16 & 255) * k + 0.5 | 0);
+      dst[i] = (r | g << 8 | b << 16 | a << 24) >>> 0;
+    }
+  }
+}
+function warpInto(dst, W, H, CELL, nx, ny, nodes, k, px, w256, mix) {
+  const { p32, pw, ph } = px;
+  const maxX = (pw - 1) * 256;
+  const maxY = (ph - 1) * 256;
+  const inv = 256 - w256;
+  const M = 16711935;
+  for (let j = 0; j < ny; j++) {
+    const y0 = j * CELL;
+    const y1 = Math.min(H, y0 + CELL);
+    const chInv = 1 / (y1 - y0);
+    for (let i = 0; i < nx; i++) {
+      const x0 = i * CELL;
+      const x1 = Math.min(W, x0 + CELL);
+      const cw = x1 - x0;
+      const a = (j * (nx + 1) + i) * 4 + k;
+      const c = a + (nx + 1) * 4;
+      const ax = nodes[a];
+      const ay = nodes[a + 1];
+      const bx = nodes[a + 4];
+      const by = nodes[a + 5];
+      const cx = nodes[c];
+      const cy = nodes[c + 1];
+      const dx = nodes[c + 4];
+      const dy = nodes[c + 5];
+      const outside = ax < 0 && bx < 0 && cx < 0 && dx < 0 || ay < 0 && by < 0 && cy < 0 && dy < 0 || ax >= maxX && bx >= maxX && cx >= maxX && dx >= maxX || ay >= maxY && by >= maxY && cy >= maxY && dy >= maxY;
+      if (outside && !mix) continue;
+      for (let y = y0; y < y1; y++) {
+        const fy = (y - y0 + 0.5) * chInv;
+        const lx = ax + (cx - ax) * fy;
+        const ly = ay + (cy - ay) * fy;
+        const sx = (bx + (dx - bx) * fy - lx) / cw;
+        const sy = (by + (dy - by) * fy - ly) / cw;
+        let px8 = lx + sx * 0.5;
+        let py8 = ly + sy * 0.5;
+        let o = y * W + x0;
+        for (let x = 0; x < cw; x++, o++, px8 += sx, py8 += sy) {
+          let rb = 0;
+          let ag = 0;
+          if (px8 >= 0 && py8 >= 0 && px8 < maxX && py8 < maxY) {
+            const ix = px8 | 0;
+            const iy = py8 | 0;
+            const q = (iy >> 8) * pw + (ix >> 8);
+            const c0 = p32[q];
+            const c1 = p32[q + 1];
+            const c2 = p32[q + pw];
+            const c3 = p32[q + pw + 1];
+            if (c0 === c1 && c0 === c2 && c0 === c3) {
+              rb = c0 & M;
+              ag = c0 >>> 8 & M;
+            } else {
+              const ffx = ix & 255;
+              const ffy = iy & 255;
+              const w11 = ffx * ffy + 128 >> 8;
+              const w10 = ffx - w11;
+              const w01 = ffy - w11;
+              const w00 = 256 - ffx - ffy + w11;
+              rb = Math.imul(c0 & M, w00) + Math.imul(c1 & M, w10) + Math.imul(c2 & M, w01) + Math.imul(c3 & M, w11) + 8388736 >>> 8 & M;
+              ag = Math.imul(c0 >>> 8 & M, w00) + Math.imul(c1 >>> 8 & M, w10) + Math.imul(c2 >>> 8 & M, w01) + Math.imul(c3 >>> 8 & M, w11) + 8388736 >>> 8 & M;
+            }
+          }
+          if (mix) {
+            const e = dst[o];
+            rb = Math.imul(e & M, inv) + Math.imul(rb, w256) + 8388736 >>> 8 & M;
+            ag = Math.imul(e >>> 8 & M, inv) + Math.imul(ag, w256) + 8388736 >>> 8 & M;
+          }
+          dst[o] = (rb | ag << 8) >>> 0;
+        }
+      }
+    }
+  }
+}
+var EPS = 1e-3;
+function swapMorphSeconds(clip, sw) {
+  if (sw.morph === 0 || sw.morph === false) return 0;
+  if (Number(sw.morph) > 0) return clampNum3(Number(sw.morph), SWAP_MORPH_MIN_SEC, SWAP_MORPH_MAX_SEC);
+  const cfg = clip.swapMorph;
+  return cfg && cfg.enabled === true ? normalizeSwapMorph(cfg).duration : 0;
+}
+function clipUsesSwapMorph(clip) {
+  const swaps = clip?.assetSwaps;
+  if (!Array.isArray(swaps) || swaps.length === 0) return false;
+  if (clip.swapMorph?.enabled === true) return true;
+  for (const s of swaps) if (Number(s.morph) > 0 || Number(s.morphTo) < 0.999) return true;
+  return false;
+}
+var planCache = /* @__PURE__ */ new WeakMap();
+function getMorphPlan(clip) {
+  if (!clipUsesSwapMorph(clip)) return null;
+  const swaps = clip.assetSwaps;
+  const hit = planCache.get(swaps);
+  if (hit && hit.cfg === clip.swapMorph && hit.assetId === clip.assetId) return hit;
+  const runs = [];
+  let state = { a: null, b: { assetId: clip.assetId, t0: 0, t1: Infinity }, m: 1, app: 1 };
+  const pushTo = (segs, node, to) => {
+    if (node.assetId === state.b.assetId) {
+      if (!state.a) to = 1;
+      const app12 = to >= 0.5 ? 1 : 0;
+      if (Math.abs(to - state.m) > 1e-6) segs.push({ a: state.a, b: node, m0: state.m, m1: to, app0: state.app, app1: app12, cont: true });
+      state = { a: state.a, b: node, m: to, app: app12 };
+      return;
+    }
+    if (state.a && state.m < 0.999 && node.assetId === state.a.assetId) {
+      const app12 = to >= 0.5 ? 1 : 0;
+      segs.push({ a: state.b, b: node, m0: 1 - state.m, m1: to, app0: 1 - state.app, app1: app12 });
+      state = { a: state.b, b: node, m: to, app: app12 };
+      return;
+    }
+    if (state.a && state.m < 0.999) {
+      segs.push({ a: state.a, b: state.b, m0: state.m, m1: 1, app0: state.app, app1: 1, cont: true });
+    }
+    const app1 = to >= 0.5 ? 1 : 0;
+    segs.push({ a: state.b, b: node, m0: 0, m1: to, app0: 0, app1 });
+    state = { a: state.b, b: node, m: to, app: app1 };
+  };
+  let run = null;
+  for (let i = 0; i < swaps.length; i++) {
+    const sw = swaps[i];
+    const t = Math.max(0, Number(sw.time) || 0);
+    const to = Number(sw.morphTo) < 0.999 ? clampNum3(Number(sw.morphTo), 0.01, 1) : 1;
+    const dur = t <= EPS ? 0 : swapMorphSeconds(clip, sw);
+    state.b.t1 = t;
+    const node = { assetId: sw.assetId, t0: t, t1: Infinity };
+    const overlaps = dur > 0 && run && !run.cut && t < run.end - EPS;
+    const turnsBack = overlaps && state.m >= 0.999 && state.a && node.assetId === state.a.assetId && t - run.start >= 0.06;
+    if (turnsBack) run.end = t;
+    if (overlaps && !turnsBack) {
+      const n = run.segs.length;
+      pushTo(run.segs, node, to);
+      if (run.segs.length > n) run.end = Math.max(run.end, t + dur / 2);
+    } else {
+      run = { start: t, end: t + dur, segs: [], cut: dur <= 0, first: i };
+      if (dur <= 0) {
+        const same = node.assetId === state.b.assetId;
+        const a = same ? state.a : state.b;
+        const m = a ? to : 1;
+        state = { a, b: node, m, app: m >= 0.5 ? 1 : 0 };
+      } else {
+        pushTo(run.segs, node, to);
+        if (run.segs.length === 0) {
+          run.end = t;
+          run.cut = true;
+        }
+      }
+      runs.push(run);
+    }
+    run.rest = state;
+    run.last = i;
+  }
+  for (const r of runs) {
+    r.total = 0;
+    r.segs = r.segs.filter((s) => s.a && Math.abs(s.m1 - s.m0) > 1e-6);
+    for (const s of r.segs) {
+      s.from = r.total;
+      r.total += Math.abs(s.m1 - s.m0);
+    }
+  }
+  const plan = { cfg: clip.swapMorph, assetId: clip.assetId, runs, linear: clip.swapMorph?.easing === "linear" };
+  planCache.set(swaps, plan);
+  return plan;
+}
+var smooth01 = (x) => x * x * (3 - 2 * x);
+function mixAt(m, m0, m1, app0, app1) {
+  if (app0 === app1) return app1;
+  const lo = Math.min(m0, m1);
+  const hi = Math.max(m0, m1);
+  const hw = Math.min(0.1, (hi - lo) / 2);
+  const c = clampNum3(0.5, lo + hw, hi - hw);
+  const k = smooth01(clampNum3((m - (c - hw)) / (2 * hw || 1e-6), 0, 1));
+  return app1 > app0 === m1 > m0 ? k : 1 - k;
+}
+function evaluateSwapMorph(clip, relT) {
+  const plan = getMorphPlan(clip);
+  if (!plan) return null;
+  const { runs } = plan;
+  let run = null;
+  for (let i = runs.length - 1; i >= 0; i--) {
+    if (relT >= runs[i].start - 1e-4) {
+      run = runs[i];
+      break;
+    }
+  }
+  if (!run) return null;
+  if (relT >= run.end - 1e-4 || run.segs.length === 0) {
+    const s = run.rest;
+    if (!s.a || s.m >= 0.999) return null;
+    return { a: s.a, b: s.b, m: s.m, w: s.app, wNew: 1, run };
+  }
+  let u = clampNum3((relT - run.start) / Math.max(1e-6, run.end - run.start), 0, 1);
+  if (!plan.linear) u = smooth01(u);
+  const d = u * run.total;
+  let seg = run.segs[run.segs.length - 1];
+  for (const s of run.segs) {
+    if (d <= s.from + Math.abs(s.m1 - s.m0)) {
+      seg = s;
+      break;
+    }
+  }
+  const len = Math.abs(seg.m1 - seg.m0);
+  const m = seg.m0 + (seg.m1 - seg.m0) * clampNum3((d - seg.from) / len, 0, 1);
+  return { a: seg.a, b: seg.b, m, w: mixAt(m, seg.m0, seg.m1, seg.app0, seg.app1), wNew: seg.cont ? 1 : mixAt(m, seg.m0, seg.m1, 0, 1), run };
+}
+var SOURCE_BUDGET_BYTES = 12 * 1024 * 1024;
+var FIELD_MAX = 240;
+var OUT_MAX_ENTRIES = 12;
+var OUT_MAX_PIXELS = 1.6 * 1024 * 1024;
+var OUT_ONE_MAX_PIXELS = 1.2 * 1024 * 1024;
+var FIELD_SRC_MAX = 1024;
+var useClock = 0;
+var nextId = 1;
+var drawableIds = /* @__PURE__ */ new WeakMap();
+var idOf = (d) => {
+  let id = drawableIds.get(d);
+  if (!id) {
+    id = nextId++;
+    drawableIds.set(d, id);
+  }
+  return `${id}.${d.__vsContentVersion || 0}`;
+};
+var sources = /* @__PURE__ */ new Map();
+var sourceBytes = 0;
+var fields = /* @__PURE__ */ new Map();
+var outs = /* @__PURE__ */ new Map();
+var outPixels = 0;
+var morphStats = { fieldBuilds: 0, fieldMs: 0, renders: 0, renderMs: 0, outHits: 0 };
+function newCanvas(w, h) {
+  if (typeof OffscreenCanvas !== "undefined" && typeof document === "undefined") return new OffscreenCanvas(w, h);
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  return c;
+}
+var readCanvas = null;
+function getMorphSource(drawable, level) {
+  const key = `${idOf(drawable)}@${level}`;
+  const hit = sources.get(key);
+  if (hit) {
+    hit.used = ++useClock;
+    return hit.src;
+  }
+  const w = Math.max(1, Math.round(drawable.width / 2 ** level));
+  const h = Math.max(1, Math.round(drawable.height / 2 ** level));
+  if (!readCanvas) readCanvas = newCanvas(w, h);
+  readCanvas.width = w;
+  readCanvas.height = h;
+  const c = readCanvas.getContext("2d", { willReadFrequently: true });
+  c.imageSmoothingEnabled = true;
+  try {
+    c.imageSmoothingQuality = "high";
+  } catch (_) {
+  }
+  c.drawImage(drawable, 0, 0, w, h);
+  const src = packMorphSource(c.getImageData(0, 0, w, h).data, w, h);
+  readCanvas.width = 1;
+  readCanvas.height = 1;
+  sources.set(key, { src, used: ++useClock });
+  sourceBytes += src.bytes;
+  if (sourceBytes > SOURCE_BUDGET_BYTES) {
+    const list = [...sources.entries()].sort((a, b) => a[1].used - b[1].used);
+    for (const [k, e] of list) {
+      if (sourceBytes <= SOURCE_BUDGET_BYTES || e.used > useClock - 4) break;
+      sources.delete(k);
+      sourceBytes -= e.src.bytes;
+    }
+  }
+  return src;
+}
+var fieldLevel = (d) => {
+  let l = 0;
+  let m = Math.max(d.width, d.height);
+  while (m > FIELD_SRC_MAX) {
+    m /= 2;
+    l++;
+  }
+  return l;
+};
+var fieldDrawable = (layer) => layer.base || layer.drawable;
+var geoKey = (g) => `${g.x.toFixed(2)},${g.y.toFixed(2)},${g.w.toFixed(2)},${g.h.toFixed(2)}`;
+function getMorphField(layerA, layerB) {
+  const ka = `${idOf(fieldDrawable(layerA))}/${geoKey(layerA.geo)}`;
+  const kb = `${idOf(fieldDrawable(layerB))}/${geoKey(layerB.geo)}`;
+  const flip = layerA.id !== void 0 && layerB.id !== void 0 && layerA.id !== layerB.id ? String(layerA.id) > String(layerB.id) : ka > kb;
+  const key = flip ? `${kb}|${ka}` : `${ka}|${kb}`;
+  let f;
+  if (fields.has(key)) {
+    f = fields.get(key);
+    fields.delete(key);
+    fields.set(key, f);
+  } else {
+    const t0 = Date.now();
+    const A = flip ? layerB : layerA;
+    const B = flip ? layerA : layerB;
+    f = buildMorphField(
+      getMorphSource(fieldDrawable(A), fieldLevel(fieldDrawable(A))),
+      getMorphSource(fieldDrawable(B), fieldLevel(fieldDrawable(B))),
+      A.geo,
+      B.geo
+    );
+    if (f) f.key = key;
+    morphStats.fieldBuilds++;
+    morphStats.fieldMs += Date.now() - t0;
+    fields.set(key, f);
+    while (fields.size > FIELD_MAX) fields.delete(fields.keys().next().value);
+  }
+  return f && flip ? reverseMorphField(f) : f;
+}
+var affApply = (M, x, y, out) => {
+  out[0] = M[0] * x + M[2] * y + M[4];
+  out[1] = M[1] * x + M[3] * y + M[5];
+  return out;
+};
+var affInverse = (M) => {
+  const d = M[0] * M[3] - M[1] * M[2];
+  if (Math.abs(d) < 1e-9) return null;
+  return [M[3] / d, -M[1] / d, -M[2] / d, M[0] / d, (M[2] * M[5] - M[3] * M[4]) / d, (M[1] * M[4] - M[0] * M[5]) / d];
+};
+function followsParentField(f, M, Mi, A, B) {
+  const ba = morphLocalBounds(A.src, A.geo);
+  const bb = morphLocalBounds(B.src, B.geo);
+  if (!ba || !bb) return true;
+  const p = [0, 0, 0, 0];
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (let i = 0; i < 9; i++) {
+    affApply(M, bb.x + bb.w * (i % 3) / 2, bb.y + bb.h * Math.floor(i / 3) / 2, p);
+    mapMorphPoint(f, 1, p[0], p[1], p);
+    affApply(Mi, p[0], p[1], p);
+    x0 = Math.min(x0, p[0]);
+    x1 = Math.max(x1, p[0]);
+    y0 = Math.min(y0, p[1]);
+    y1 = Math.max(y1, p[1]);
+  }
+  const ix = Math.max(0, Math.min(x1, ba.x + ba.w) - Math.max(x0, ba.x));
+  const iy = Math.max(0, Math.min(y1, ba.y + ba.h) - Math.max(y0, ba.y));
+  return ix * iy / Math.max(1e-6, (x1 - x0) * (y1 - y0) + ba.w * ba.h - ix * iy) >= 0.45;
+}
+function renderMorph({ layerA, layerB, m, w, parent = null, pxPerUnit = 1 }) {
+  const dA = layerA.drawable.width / layerA.geo.w;
+  const dB = layerB.drawable.width / layerB.geo.w;
+  const want = Math.max(1e-4, pxPerUnit) * 1.5;
+  const levelOf = (d) => clampNum3(Math.floor(Math.log2(Math.max(1, d / want * 1.05))), 0, 6);
+  const lA = levelOf(dA);
+  const lB = levelOf(dB);
+  const srcDensity = Math.max(dA / 2 ** lA, dB / 2 ** lB);
+  let density = Math.max(Math.min(srcDensity, want), Math.min(want / 1.5, srcDensity * 2));
+  const A = { ...layerA, src: getMorphSource(layerA.drawable, lA) };
+  const B = { ...layerB, src: getMorphSource(layerB.drawable, lB) };
+  if (A.src.empty && B.src.empty) return null;
+  if (A.src.empty && w < 2e-3 || B.src.empty && w > 0.998) return null;
+  let mapFn = null;
+  let mapKey = "";
+  let bounds = null;
+  if (parent) {
+    const pf = getMorphField(parent.layerA, parent.layerB);
+    const M = parent.matrix;
+    const Mi = affInverse(M);
+    if (pf && Mi && followsParentField(pf, M, Mi, A, B)) {
+      const pm = parent.m;
+      mapFn = (x, y, out) => {
+        const X = M[0] * x + M[2] * y + M[4];
+        const Y = M[1] * x + M[3] * y + M[5];
+        mapMorphPoint(pf, pm, X, Y, out);
+        const ax = out[0];
+        const ay = out[1];
+        const bx = out[2];
+        const by = out[3];
+        out[0] = Mi[0] * ax + Mi[2] * ay + Mi[4];
+        out[1] = Mi[1] * ax + Mi[3] * ay + Mi[5];
+        out[2] = Mi[0] * bx + Mi[2] * by + Mi[4];
+        out[3] = Mi[1] * bx + Mi[3] * by + Mi[5];
+        return out;
+      };
+      mapKey = `P${pf.key}${pf.sign || 1}@${pm.toFixed(5)}@${M.map((v) => v.toFixed(3)).join(",")}`;
+    }
+  }
+  if (!mapFn) {
+    const f = getMorphField(layerA, layerB);
+    if (f) {
+      mapFn = (x, y, out) => mapMorphPoint(f, m, x, y, out);
+      mapKey = `O@${m.toFixed(5)}`;
+    } else {
+      mapFn = (x, y, out) => {
+        out[0] = x;
+        out[1] = y;
+        out[2] = x;
+        out[3] = y;
+        return out;
+      };
+      mapKey = "I";
+    }
+  }
+  const ba = morphLocalBounds(A.src, A.geo);
+  const bb = morphLocalBounds(B.src, B.geo);
+  bounds = ba && bb ? rectUnion(ba, bb) : ba || bb;
+  if (parent && (!ba || !bb)) {
+    const g = rectUnion(parentTravel(bounds), bounds);
+    bounds = g;
+  }
+  const px = Math.max(2 / density, (bounds.w + bounds.h) * 0.02);
+  const rect = { x: bounds.x - px, y: bounds.y - px, w: bounds.w + px * 2, h: bounds.h + px * 2 };
+  const area = rect.w * rect.h * density * density;
+  if (area > OUT_ONE_MAX_PIXELS) density *= Math.sqrt(OUT_ONE_MAX_PIXELS / area);
+  const W = Math.max(1, Math.ceil(rect.w * density));
+  const H = Math.max(1, Math.ceil(rect.h * density));
+  const key = `${idOf(layerA.drawable)}|${idOf(layerB.drawable)}|${geoKey(layerA.geo)}|${geoKey(layerB.geo)}|${mapKey}|${w.toFixed(4)}|${W}x${H}`;
+  let e = outs.get(key);
+  if (e) {
+    morphStats.outHits++;
+    outs.delete(key);
+    outs.set(key, e);
+    return { canvas: e.canvas, ...rect };
+  }
+  const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+  let canvas2 = null;
+  while (outs.size && (outs.size >= OUT_MAX_ENTRIES || outPixels + W * H > OUT_MAX_PIXELS)) {
+    const k = outs.keys().next().value;
+    const old = outs.get(k);
+    outs.delete(k);
+    outPixels -= old.pixels;
+    if (canvas2) {
+      canvas2.width = 1;
+      canvas2.height = 1;
+    }
+    canvas2 = old.canvas;
+  }
+  if (!canvas2) canvas2 = newCanvas(W, H);
+  if (canvas2.width !== W) canvas2.width = W;
+  if (canvas2.height !== H) canvas2.height = H;
+  const c = canvas2.getContext("2d");
+  const img = c.createImageData(W, H);
+  warpBlend(new Uint32Array(img.data.buffer), W, H, rect, { px: A.src, geo: A.geo }, { px: B.src, geo: B.geo }, w, mapFn);
+  c.putImageData(img, 0, 0);
+  outs.set(key, { canvas: canvas2, pixels: W * H });
+  outPixels += W * H;
+  morphStats.renders++;
+  morphStats.renderMs += (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0;
+  return { canvas: canvas2, ...rect };
+  function parentTravel(r) {
+    const pf = getMorphField(parent.layerA, parent.layerB);
+    const M = parent.matrix;
+    const Mi = affInverse(M);
+    if (!pf || !Mi) return r;
+    const from = ba ? 0 : 1;
+    const p = [0, 0, 0, 0];
+    let out = null;
+    for (let i = 0; i < 9; i++) {
+      affApply(M, r.x + r.w * (i % 3) / 2, r.y + r.h * Math.floor(i / 3) / 2, p);
+      mapMorphPoint(pf, from, p[0], p[1], p);
+      const q = from === 0 ? [p[2], p[3]] : [p[0], p[1]];
+      affApply(Mi, q[0], q[1], q);
+      const one = { x: q[0], y: q[1], w: 0, h: 0 };
+      out = out ? rectUnion(out, one) : one;
+    }
+    return out;
+  }
+}
+function plainSideOf(m, w) {
+  if (m <= 15e-4 && w <= 2e-3) return "a";
+  if (m >= 0.9985 && w >= 0.998) return "b";
+  return null;
+}
+function clampToNode(node, relT) {
+  const span = node.t1 - node.t0;
+  const d = Math.min(0.02, span / 3);
+  return clampNum3(relT, node.t0 + d, node.t1 - d);
+}
+
+// src/partDye.js?ver=8.2.0
+var DYE_MAX_COLORS = 6;
+var DYE_DEFAULT_RANGE = 50;
+var DYE_DEFAULT_STRENGTH = 100;
+var DYE_KEEP = "keep";
+var HEX = /^#[0-9a-fA-F]{6}$/;
+var clamp = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
+var smooth = (e0, e1, x) => {
+  const t = clamp((x - e0) / (e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+var pct = (v, dflt) => {
+  if (v === void 0 || v === null || v === "") return dflt;
+  const n = Number(v);
+  return Number.isFinite(n) ? clamp(Math.round(n), 0, 100) : dflt;
+};
+function normalizeDye(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const colors = [];
+  for (const c of Array.isArray(raw.colors) ? raw.colors : []) {
+    if (!c || typeof c !== "object" || !HEX.test(String(c.from || ""))) continue;
+    const keep = c.to === DYE_KEEP;
+    if (!keep && !HEX.test(String(c.to || ""))) continue;
+    const row = { from: String(c.from).toLowerCase(), to: keep ? DYE_KEEP : String(c.to).toLowerCase() };
+    const range = pct(c.range, DYE_DEFAULT_RANGE);
+    const strength = pct(c.strength, DYE_DEFAULT_STRENGTH);
+    if (range !== DYE_DEFAULT_RANGE) row.range = range;
+    if (strength !== DYE_DEFAULT_STRENGTH && !keep) row.strength = strength;
+    colors.push(row);
+    if (colors.length >= DYE_MAX_COLORS) break;
+  }
+  if (colors.length === 0) return null;
+  return { enabled: raw.enabled !== false, colors };
+}
+var signatureCache = /* @__PURE__ */ new WeakMap();
+function dyeSignature(dye) {
+  if (!dye || typeof dye !== "object") return "";
+  const hit = signatureCache.get(dye);
+  if (hit && hit.colors === dye.colors && hit.enabled === dye.enabled) return hit.sig;
+  const n = normalizeDye(dye);
+  const active = n && n.enabled && n.colors.some((c) => c.to !== DYE_KEEP && (c.strength ?? DYE_DEFAULT_STRENGTH) > 0);
+  const sig = active ? n.colors.map((c) => `${c.from}>${c.to}:${c.range ?? DYE_DEFAULT_RANGE}:${c.strength ?? DYE_DEFAULT_STRENGTH}`).join("|") : "";
+  signatureCache.set(dye, { colors: dye.colors, enabled: dye.enabled, sig });
+  return sig;
+}
+var clipUsesDye = (clip) => Boolean(clip?.dye) && dyeSignature(clip.dye) !== "";
+var LIN = new Float64Array(256);
+for (let i = 0; i < 256; i++) {
+  const c = i / 255;
+  LIN[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+var toSrgb = (v) => v <= 31308e-7 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+function rgbToOklab(r, g, b, out = [0, 0, 0]) {
+  const R = LIN[r];
+  const G2 = LIN[g];
+  const B = LIN[b];
+  const l = Math.cbrt(0.4122214708 * R + 0.5363325363 * G2 + 0.0514459929 * B);
+  const m = Math.cbrt(0.2119034982 * R + 0.6806995451 * G2 + 0.1073969566 * B);
+  const s = Math.cbrt(0.0883024619 * R + 0.2817188376 * G2 + 0.6299787005 * B);
+  out[0] = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+  out[1] = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  out[2] = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  return out;
+}
+var linOut = [0, 0, 0];
+function oklabToLinear(L, a, b) {
+  const l = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s = L - 0.0894841775 * a - 1.291485548 * b;
+  const l3 = l * l * l;
+  const m3 = m * m * m;
+  const s3 = s * s * s;
+  linOut[0] = 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3;
+  linOut[1] = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3;
+  linOut[2] = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.707614701 * s3;
+  return Math.min(linOut[0], linOut[1], linOut[2]) >= -5e-4 && Math.max(linOut[0], linOut[1], linOut[2]) <= 1.0005;
+}
+function oklabToRgb(L, a, b, out) {
+  const l = clamp(L, 0, 1);
+  if (!oklabToLinear(l, a, b)) {
+    let lo = 0;
+    let hi = 1;
+    for (let i = 0; i < 7; i++) {
+      const k = (lo + hi) / 2;
+      if (oklabToLinear(l, a * k, b * k)) lo = k;
+      else hi = k;
+    }
+    oklabToLinear(l, a * lo, b * lo);
+  }
+  for (let i = 0; i < 3; i++) out[i] = clamp(toSrgb(clamp(linOut[i], 0, 1)) * 255, 0, 255);
+}
+var hexRgb = (h) => {
+  const n = parseInt(h.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+};
+var TINT_BIAS = 0.08;
+function compileEntry(c, baseL) {
+  const lab = rgbToOklab(...hexRgb(c.from));
+  const d = lab[0] + TINT_BIAS;
+  const u = lab[1] / d;
+  const v = lab[2] / d;
+  const sat = Math.hypot(u, v);
+  const range = (c.range ?? DYE_DEFAULT_RANGE) / 100;
+  const e = {
+    keep: c.to === DYE_KEEP,
+    all: range >= 0.995 && c.to !== DYE_KEEP,
+    L: lab[0],
+    baseL,
+    // 明るさの基準。同じ色へ染める元の色が複数あれば、最初の1つ（＝布の地の色）で揃える
+    u,
+    v,
+    sat,
+    dirU: sat > 1e-6 ? u / sat : 0,
+    dirV: sat > 1e-6 ? v / sat : 0,
+    chromatic: smooth(0.045, 0.11, sat),
+    // 0=白・灰・黒、1=はっきりした色
+    tolAngle: 12 + 76 * range,
+    // 度。既定 50°
+    tolTint: 8e-3 + 0.06 * range,
+    // 無彩色まわりの許容。既定 0.038
+    satLo: 0.3 * (1 - range),
+    // これより色が薄い所（白い星・黒い線）は対象外
+    strength: (c.strength ?? DYE_DEFAULT_STRENGTH) / 100
+  };
+  if (!e.keep) {
+    const t = rgbToOklab(...hexRgb(c.to));
+    e.tL = t[0] < 0.22 ? 0.17 + 0.05 / 0.22 * t[0] : t[0];
+    e.tA = t[1];
+    e.tB = t[2];
+    const diff = e.tL - baseL;
+    e.gamma = diff < 0 ? 1 + 0.5 * clamp(-diff / 0.7, 0, 1) : 1 - 0.4 * clamp(diff / 0.6, 0, 1);
+    e.up = Math.min(1.25, (1 - e.tL) / Math.max(0.02, 1 - baseL));
+  }
+  return e;
+}
+function membership(e, L, u, v) {
+  if (e.all) return 0;
+  const over = Math.max(0, L - e.L);
+  const under = Math.max(0, e.L - L);
+  let dc = 0;
+  let dn = 0;
+  if (e.chromatic > 0) {
+    const par = u * e.dirU + v * e.dirV;
+    const perp = Math.abs(u * e.dirV - v * e.dirU);
+    const ang = Math.atan2(perp, par) * 180 / Math.PI / e.tolAngle;
+    const r = par / Math.max(1e-6, e.sat);
+    const pale = r >= e.satLo + 0.3 ? 0 : (e.satLo + 0.3 - r) / 0.3;
+    dc = Math.hypot(ang, pale);
+  }
+  if (e.chromatic < 1) {
+    dn = Math.hypot((u - e.u) / e.tolTint, (v - e.v) / e.tolTint, over * 0.09 / e.tolTint, under * 0.012 / e.tolTint);
+  }
+  return dc * e.chromatic + dn * (1 - e.chromatic);
+}
+function tone(e, L) {
+  if (L >= e.baseL) return e.tL + (L - e.baseL) * e.up;
+  const x = L / Math.max(1e-4, e.baseL);
+  const y = e.tL * Math.pow(x, e.gamma);
+  if (y <= L) return y;
+  return L + (y - L) * smooth(0.3, 0.85, x);
+}
+var nearness = (e, L, u, v) => (u - e.u) ** 2 + (v - e.v) ** 2 + ((L - e.L) * 0.12) ** 2;
+function compileDye(dye) {
+  const baseOf = /* @__PURE__ */ new Map();
+  for (const c of dye.colors) if (!baseOf.has(c.to)) baseOf.set(c.to, rgbToOklab(...hexRgb(c.from))[0]);
+  const es = dye.colors.map((c) => compileEntry(c, baseOf.get(c.to)));
+  const mates = dye.colors.map((c) => dye.colors.map((x, i) => x.to === c.to ? i : -1).filter((i) => i >= 0));
+  const lab = [0, 0, 0];
+  const px = [0, 0, 0];
+  const ds = new Float64Array(es.length);
+  const ns = new Float64Array(es.length);
+  return (r, g, b, out) => {
+    rgbToOklab(r, g, b, lab);
+    const L = lab[0];
+    const k = 1 / (L + TINT_BIAS);
+    const u = lab[1] * k;
+    const v = lab[2] * k;
+    let best = -1;
+    let second = -1;
+    if (es.length === 1) {
+      ds[0] = membership(es[0], L, u, v);
+      best = 0;
+    } else {
+      for (let i = 0; i < es.length; i++) {
+        ds[i] = membership(es[i], L, u, v);
+        ns[i] = ds[i] < 1 ? nearness(es[i], L, u, v) : 1e3 + ds[i];
+        if (best < 0 || ns[i] < ns[best]) {
+          second = best;
+          best = i;
+        } else if (second < 0 || ns[i] < ns[second]) second = i;
+      }
+    }
+    let share = 1;
+    if (second >= 0 && ds[second] < 1) {
+      const p = Math.sqrt(ns[second]);
+      const q = Math.sqrt(ns[best]);
+      share = p + q < 1e-6 ? 1 : 0.5 + 0.5 * smooth(0, 0.3, (p - q) / (p + q));
+    }
+    let hit = 0;
+    let wt = 0;
+    let oR = 0;
+    let oG = 0;
+    let oB = 0;
+    for (let n = 0; n < 2; n++) {
+      const i = n === 0 ? best : second;
+      const part = n === 0 ? share : 1 - share;
+      if (i < 0 || part <= 0) continue;
+      const e = es[i];
+      if (e.keep) continue;
+      let d = ds[i];
+      for (const j of mates[i]) if (ds[j] < d) d = ds[j];
+      hit += (1 - smooth(0.5, 1, d)) * part;
+      const Lo = tone(e, L);
+      const c = Lo <= e.tL ? Lo / e.tL : Math.max(0, (1 - Lo) / Math.max(0.02, 1 - e.tL));
+      oklabToRgb(Lo, e.tA * c, e.tB * c, px);
+      wt += part;
+      oR += (r + (px[0] - r) * e.strength) * part;
+      oG += (g + (px[1] - g) * e.strength) * part;
+      oB += (b + (px[2] - b) * e.strength) * part;
+    }
+    if (wt > 0) {
+      out[0] = Math.round(clamp(oR / wt, 0, 255));
+      out[1] = Math.round(clamp(oG / wt, 0, 255));
+      out[2] = Math.round(clamp(oB / wt, 0, 255));
+    } else {
+      out[0] = r;
+      out[1] = g;
+      out[2] = b;
+    }
+    return clamp(hit, 0, 1);
+  };
+}
+var MEMO_BITS = 15;
+function createDyeMemo() {
+  return { keys: new Int32Array(1 << MEMO_BITS).fill(-1), vals: new Int32Array(1 << MEMO_BITS) };
+}
+var EDGE_REACH = 2;
+var EVEN_REACH = 3;
+var DYE_REACH = EDGE_REACH + EVEN_REACH;
+function evenMask(src, mask, w, h) {
+  const out = mask.slice();
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      const i = p * 4;
+      if (src[i + 3] === 0) continue;
+      const m = mask[p];
+      const uneven = m > 8 && m < 247 || x > 0 && src[i - 1] > 0 && Math.abs(mask[p - 1] - m) > 24 || x < w - 1 && src[i + 7] > 0 && Math.abs(mask[p + 1] - m) > 24 || y > 0 && src[i - w * 4 + 3] > 0 && Math.abs(mask[p - w] - m) > 24 || y < h - 1 && src[i + w * 4 + 3] > 0 && Math.abs(mask[p + w] - m) > 24;
+      if (!uneven) continue;
+      let sum = 0;
+      let cnt = 0;
+      for (let yy = Math.max(0, y - EVEN_REACH); yy <= y + EVEN_REACH && yy < h; yy++)
+        for (let xx = Math.max(0, x - EVEN_REACH); xx <= x + EVEN_REACH && xx < w; xx++) {
+          const j = (yy * w + xx) * 4;
+          if (src[j + 3] < 64) continue;
+          const d = (src[j] - src[i]) ** 2 + (src[j + 1] - src[i + 1]) ** 2 + (src[j + 2] - src[i + 2]) ** 2;
+          if (d > 900) continue;
+          const k = 1 - d / 900;
+          sum += mask[yy * w + xx] * k;
+          cnt += k;
+        }
+      if (cnt > 0) out[p] = Math.round(sum / cnt);
+    }
+  return out;
+}
+function dyePixels(src, dst, w, h, map, memo = createDyeMemo()) {
+  const { keys, vals } = memo;
+  const out = [0, 0, 0];
+  const n = w * h;
+  let mask = new Uint8Array(n);
+  let lastKey = -1;
+  let lastVal = 0;
+  let any = false;
+  let mixed = false;
+  for (let p = 0, i = 0; p < n; p++, i += 4) {
+    const a = src[i + 3];
+    dst[i + 3] = a;
+    if (a === 0) {
+      dst[i] = src[i];
+      dst[i + 1] = src[i + 1];
+      dst[i + 2] = src[i + 2];
+      continue;
+    }
+    const key = src[i] << 16 | src[i + 1] << 8 | src[i + 2];
+    let val;
+    if (key === lastKey) val = lastVal;
+    else {
+      const slot = Math.imul(key, 2654435761) >>> 32 - MEMO_BITS;
+      if (keys[slot] === key) val = vals[slot];
+      else {
+        const m2 = map(src[i], src[i + 1], src[i + 2], out);
+        val = Math.round(m2 * 255) << 24 | out[0] << 16 | out[1] << 8 | out[2];
+        keys[slot] = key;
+        vals[slot] = val;
+      }
+      lastKey = key;
+      lastVal = val;
+    }
+    dst[i] = val >> 16 & 255;
+    dst[i + 1] = val >> 8 & 255;
+    dst[i + 2] = val & 255;
+    const m = val >>> 24;
+    mask[p] = m;
+    if (m > 0) any = true;
+    if (m < 242) mixed = true;
+  }
+  if (!any) {
+    dst.set(src);
+    return false;
+  }
+  if (!mixed) return true;
+  mask = evenMask(src, mask, w, h);
+  for (let p = 0, i = 0; p < n; p++, i += 4) {
+    const m = mask[p];
+    if (m === 255) continue;
+    const k = m / 255;
+    dst[i] = src[i] + (dst[i] - src[i]) * k;
+    dst[i + 1] = src[i + 1] + (dst[i + 1] - src[i + 1]) * k;
+    dst[i + 2] = src[i + 2] + (dst[i + 2] - src[i + 2]) * k;
+  }
+  fixEdges(src, dst, mask, w, h);
+  return true;
+}
+function touches(mask, w, h, x, y) {
+  for (let yy = Math.max(0, y - 1); yy <= y + 1 && yy < h; yy++)
+    for (let xx = Math.max(0, x - 1); xx <= x + 1 && xx < w; xx++) if (mask[yy * w + xx] >= 160) return true;
+  return false;
+}
+var lumaOf = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
+function fixEdges(src, dst, mask, w, h) {
+  const R = EDGE_REACH;
+  const n = w * h;
+  const near = new Uint8Array(n);
+  {
+    const row = new Uint8Array(n);
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        if (mask[y * w + x] < 160) continue;
+        const x1 = Math.min(w - 1, x + R);
+        for (let xx = Math.max(0, x - R); xx <= x1; xx++) row[y * w + xx] = 1;
+      }
+    for (let y = 0; y < h; y++) {
+      const y1 = Math.min(h - 1, y + R);
+      for (let x = 0; x < w; x++) {
+        if (row[y * w + x] === 0) continue;
+        for (let yy = Math.max(0, y - R); yy <= y1; yy++) near[yy * w + x] = 1;
+      }
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.max(0, y - R);
+    const y1 = Math.min(h - 1, y + R);
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      if (near[p] === 0 || mask[p] >= 242 || src[p * 4 + 3] === 0) continue;
+      const x0 = Math.max(0, x - R);
+      const x1 = Math.min(w - 1, x + R);
+      let c0 = 0;
+      let c1 = 0;
+      let c2 = 0;
+      let d0 = 0;
+      let d1 = 0;
+      let d2 = 0;
+      let cn = 0;
+      let all = 0;
+      for (let yy = y0; yy <= y1; yy++)
+        for (let xx = x0; xx <= x1; xx++) {
+          const q = yy * w + xx;
+          const j = q * 4;
+          const wt = src[j + 3];
+          if (wt < 64) continue;
+          all += wt;
+          if (mask[q] < 242) continue;
+          c0 += src[j] * wt;
+          c1 += src[j + 1] * wt;
+          c2 += src[j + 2] * wt;
+          d0 += dst[j] * wt;
+          d1 += dst[j + 1] * wt;
+          d2 += dst[j + 2] * wt;
+          cn += wt;
+        }
+      if (cn === 0) continue;
+      c0 /= cn;
+      c1 /= cn;
+      c2 /= cn;
+      d0 /= cn;
+      d1 /= cn;
+      d2 /= cn;
+      let far = 0;
+      let o = -1;
+      for (let yy = y0; yy <= y1; yy++)
+        for (let xx = x0; xx <= x1; xx++) {
+          const q = yy * w + xx;
+          if (mask[q] >= 160) continue;
+          const j = q * 4;
+          if (src[j + 3] < 64) continue;
+          const dist = (src[j] - c0) ** 2 + (src[j + 1] - c1) ** 2 + (src[j + 2] - c2) ** 2;
+          if (dist > far) {
+            far = dist;
+            o = j;
+          }
+        }
+      if (o < 0 || far < 2500) continue;
+      const i = p * 4;
+      const e0 = src[o] - c0;
+      const e1 = src[o + 1] - c1;
+      const e2 = src[o + 2] - c2;
+      const t = clamp(((src[i] - c0) * e0 + (src[i + 1] - c1) * e1 + (src[i + 2] - c2) * e2) / far, 0, 1);
+      const off = Math.sqrt((src[i] - c0 - t * e0) ** 2 + (src[i + 1] - c1 - t * e1) ** 2 + (src[i + 2] - c2 - t * e2) ** 2);
+      const sure = touches(mask, w, h, x, y) ? 1 - smooth(12, 32, off) : 0;
+      const keep = 1 - sure;
+      const k = (1 - t) * sure;
+      const lc = lumaOf(c0, c1, c2);
+      const ld = lumaOf(d0, d1, d2);
+      let dim = 0;
+      if (ld < lc) {
+        const lo = lumaOf(src[o], src[o + 1], src[o + 2]);
+        dim = (1 - ld / lc) * (1 - smooth(0.65, 0.85, lo / lc)) * smooth(0.25, 0.5, cn / all);
+      }
+      const dimO = dim * t * sure;
+      const dimP = 1 - dim * keep;
+      dst[i] = clamp(dst[i] * keep * dimP + src[i] * sure + (d0 - c0) * k - src[o] * dimO, 0, 255);
+      dst[i + 1] = clamp(dst[i + 1] * keep * dimP + src[i + 1] * sure + (d1 - c1) * k - src[o + 1] * dimO, 0, 255);
+      dst[i + 2] = clamp(dst[i + 2] * keep * dimP + src[i + 2] * sure + (d2 - c2) * k - src[o + 2] * dimO, 0, 255);
+    }
+  }
+}
+var DYE_CACHE_MAX_PIXELS = 6 * 1024 * 1024;
+var DYE_CACHE_HARD_PIXELS = 10 * 1024 * 1024;
+var PROTECT_FRAMES = 4;
+var STRIP_ROWS = 256;
+var TRANSIENT_MAX = 3;
+var SPARE_MAX = 6;
+var cache = /* @__PURE__ */ new Map();
+var cachePixels = 0;
+var nextId2 = 1;
+var ids = /* @__PURE__ */ new WeakMap();
+var transients = [];
+var spares = [];
+var compiled = /* @__PURE__ */ new Map();
+var readCanvas2 = null;
+var dyeStats = { builds: 0, buildMs: 0, hits: 0, transientBuilds: 0 };
+function newCanvas2() {
+  if (typeof document !== "undefined" && document.createElement) return document.createElement("canvas");
+  return new OffscreenCanvas(1, 1);
+}
+var bumpVersion = (c) => {
+  c.__vsContentVersion = (c.__vsContentVersion || 0) + 1;
+};
+function dropEntry(key, e) {
+  cache.delete(key);
+  cachePixels -= e.pixels;
+  e.canvas.width = 1;
+  e.canvas.height = 1;
+  bumpVersion(e.canvas);
+  if (spares.length < SPARE_MAX) spares.push(e.canvas);
+}
+function compiledFor(sig, dye) {
+  let hit = compiled.get(sig);
+  if (hit) {
+    compiled.delete(sig);
+    compiled.set(sig, hit);
+    return hit;
+  }
+  hit = { map: compileDye(normalizeDye(dye)), memo: createDyeMemo() };
+  compiled.set(sig, hit);
+  while (compiled.size > 4) compiled.delete(compiled.keys().next().value);
+  return hit;
+}
+function paintDyed(drawable, dye, out) {
+  const w = drawable.width;
+  const h = drawable.height;
+  const { map, memo } = compiledFor(dyeSignature(dye), dye);
+  if (out.width !== w || out.height !== h) {
+    out.width = w;
+    out.height = h;
+  }
+  const octx = out.getContext("2d");
+  octx.setTransform(1, 0, 0, 1, 0, 0);
+  octx.clearRect(0, 0, w, h);
+  if (!readCanvas2) readCanvas2 = newCanvas2();
+  const rows = Math.min(h, STRIP_ROWS + DYE_REACH * 2);
+  readCanvas2.width = w;
+  readCanvas2.height = rows;
+  const rctx = readCanvas2.getContext("2d", { willReadFrequently: true });
+  for (let y = 0; y < h; y += STRIP_ROWS) {
+    const y0 = Math.max(0, y - DYE_REACH);
+    const y1 = Math.min(h, y + STRIP_ROWS + DYE_REACH);
+    rctx.clearRect(0, 0, w, rows);
+    rctx.drawImage(drawable, 0, -y0);
+    const src = rctx.getImageData(0, 0, w, y1 - y0);
+    const dst = octx.createImageData(w, y1 - y0);
+    dyePixels(src.data, dst.data, w, y1 - y0, map, memo);
+    octx.putImageData(dst, 0, y0, 0, y - y0, w, Math.min(STRIP_ROWS, h - y));
+  }
+  readCanvas2.width = 1;
+  readCanvas2.height = 1;
+  bumpVersion(out);
+}
+function getDyedDrawable(base, dye, getSource, sourceKey = "", frame = 0) {
+  const sig = dyeSignature(dye);
+  if (!sig || !base || !(base.width > 0) || !(base.height > 0)) return null;
+  let id = ids.get(base);
+  if (!id) {
+    id = nextId2++;
+    ids.set(base, id);
+  }
+  const key = `${id}.${base.__vsContentVersion || 0}|${base.width}x${base.height}|${sourceKey}|${sig}`;
+  const hit = cache.get(key);
+  if (hit) {
+    cache.delete(key);
+    cache.set(key, hit);
+    hit.frame = frame;
+    dyeStats.hits++;
+    return hit.canvas;
+  }
+  const source = getSource();
+  if (!source) return null;
+  const pixels = base.width * base.height;
+  for (const [k, e] of cache) {
+    if (cachePixels + pixels <= DYE_CACHE_MAX_PIXELS) break;
+    if (frame - e.frame < PROTECT_FRAMES) continue;
+    dropEntry(k, e);
+  }
+  const keep = cache.size === 0 || cachePixels + pixels <= DYE_CACHE_HARD_PIXELS;
+  let canvas2;
+  if (keep) canvas2 = spares.pop() || newCanvas2();
+  else {
+    canvas2 = transients.length >= TRANSIENT_MAX ? transients.shift() : newCanvas2();
+    transients.push(canvas2);
+    dyeStats.transientBuilds++;
+  }
+  const t0 = typeof performance !== "undefined" ? performance.now() : 0;
+  paintDyed(source, dye, canvas2);
+  dyeStats.builds++;
+  if (t0) dyeStats.buildMs += performance.now() - t0;
+  if (keep) {
+    cache.set(key, { canvas: canvas2, pixels, frame });
+    cachePixels += pixels;
+  }
+  return canvas2;
+}
+
+// src/renderer.js?ver=8.2.0
 var STAGE_WIDTH = 720;
 var STAGE_HEIGHT = 1280;
 function normalizeStageSize(value) {
@@ -2445,6 +4983,7 @@ function setStageSize(value) {
   }
   return getStageSize();
 }
+var EXPORT_FPS = 30;
 var SHAPE_TYPES = [
   { id: "rect", label: "\u77E9\u5F62\u30FB\u67A0" },
   { id: "circle", label: "\u5186\u30FB\u30EA\u30F3\u30B0" },
@@ -2508,6 +5047,46 @@ function normalizeFrameStyle(raw) {
     shadowColor: frameColorOr(raw.shadowColor, FRAME_STYLE_DEFAULTS.shadowColor)
   };
 }
+var BACKDROP_BLUR_DEFAULTS = { px: 0, tint: 40 };
+function normalizeBackdropBlur(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const px = clampFrameNum(raw.px, 0, 40, 0);
+  if (!(px > 0)) return null;
+  return {
+    px: Math.round(px * 10) / 10,
+    tint: Math.round(clampFrameNum(raw.tint, 0, 100, BACKDROP_BLUR_DEFAULTS.tint))
+  };
+}
+function normalizePosterizeFps(value) {
+  if (value === void 0 || value === null || value === "") return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  const r = Math.round(n);
+  return r >= 1 && r <= 60 ? r : null;
+}
+function posterizeClipTime(clip, currentTime) {
+  const fps = normalizePosterizeFps(clip?.posterizeFps);
+  if (!fps) return currentTime;
+  const start = Number(clip?.startTime) || 0;
+  const local = Math.max(0, Number(currentTime) - start);
+  return start + Math.floor(local * fps) / fps;
+}
+var BEAT_MOD_TYPES = ["bounce", "pulse", "spin"];
+var BEAT_MOD_DEFAULT_AMOUNT = { bounce: 24, pulse: 20, spin: 90 };
+function normalizeBeatMod(value) {
+  if (!value || typeof value !== "object") return null;
+  const type = BEAT_MOD_TYPES.includes(value.type) ? value.type : null;
+  if (!type) return null;
+  const defAmount = BEAT_MOD_DEFAULT_AMOUNT[type];
+  let amount = Number(value.amount);
+  if (!Number.isFinite(amount)) amount = defAmount;
+  amount = type === "spin" ? Math.max(-720, Math.min(720, amount)) : Math.max(0, Math.min(type === "bounce" ? 400 : 200, amount));
+  let perBeat = Number(value.perBeat);
+  if (!Number.isFinite(perBeat) || perBeat <= 0) perBeat = 1;
+  perBeat = Math.max(1, Math.min(16, Math.round(perBeat)));
+  return { type, amount, perBeat };
+}
+var renderBeatContext = { bpm: 128, beatOffset: 0 };
 function traceRoundedRectPath(c, x, y, w, h, r) {
   const rr = Math.max(0, Math.min(Number(r) || 0, w / 2, h / 2));
   c.beginPath();
@@ -2566,6 +5145,59 @@ function drawFrameStyleShadow(ctx2, drawW, drawH, fs) {
     }
   }
   ctx2.drawImage(scratch, dx, dy, sw, sh);
+}
+function drawBackdropBlur(ctx2, drawW, drawH, bb, radius = 0) {
+  const blurStage = Math.max(0, Number(bb?.px) || 0);
+  if (!(blurStage > 0) || !ctx2 || !ctx2.canvas || typeof ctx2.getTransform !== "function") return;
+  const srcCanvas = ctx2.canvas;
+  const m = ctx2.getTransform();
+  const devScale = Math.max(0.05, (Math.hypot(m.a, m.b) + Math.hypot(m.c, m.d)) / 2);
+  const blurDev = blurStage * devScale;
+  const padDev = Math.ceil(blurDev * 2) + 2;
+  const hw = drawW / 2;
+  const hh = drawH / 2;
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const [px, py] of [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]]) {
+    const X = m.a * px + m.c * py + m.e;
+    const Y = m.b * px + m.d * py + m.f;
+    if (X < x0) x0 = X;
+    if (X > x1) x1 = X;
+    if (Y < y0) y0 = Y;
+    if (Y > y1) y1 = Y;
+  }
+  const rx = Math.max(0, Math.floor(x0 - padDev));
+  const ry = Math.max(0, Math.floor(y0 - padDev));
+  const rx1 = Math.min(srcCanvas.width, Math.ceil(x1 + padDev));
+  const ry1 = Math.min(srcCanvas.height, Math.ceil(y1 + padDev));
+  const rw = rx1 - rx;
+  const rh = ry1 - ry;
+  if (rw <= 0 || rh <= 0) return;
+  const snap = getFxScratch("content", rw, rh);
+  const snapCtx = snap.getContext("2d");
+  resetFxCtx(snapCtx, rw, rh);
+  snapCtx.drawImage(srcCanvas, rx, ry, rw, rh, 0, 0, rw, rh);
+  const blurred = blurCanvasCopy(snap, blurDev);
+  const alphaBefore = typeof ctx2.globalAlpha === "number" ? ctx2.globalAlpha : 1;
+  ctx2.save();
+  traceRoundedRectPath(ctx2, -hw, -hh, drawW, drawH, radius);
+  ctx2.clip();
+  ctx2.save();
+  ctx2.setTransform(1, 0, 0, 1, 0, 0);
+  ctx2.globalCompositeOperation = "source-over";
+  ctx2.globalAlpha = alphaBefore;
+  ctx2.filter = "none";
+  ctx2.drawImage(blurred, rx, ry);
+  ctx2.restore();
+  const tint = Math.max(0, Math.min(100, Number(bb.tint ?? BACKDROP_BLUR_DEFAULTS.tint) || 0));
+  if (tint > 0) {
+    ctx2.fillStyle = `rgba(245, 248, 255, ${(tint / 100 * 0.45).toFixed(3)})`;
+    traceRoundedRectPath(ctx2, -hw, -hh, drawW, drawH, radius);
+    ctx2.fill();
+  }
+  ctx2.restore();
 }
 function renderProceduralShapeToContext(ctx2, drawW, drawH, rawShapeStyle, { elapsed = 0, clipProgress = 0, audioLevel = 0 } = {}) {
   const sh = normalizeShapeStyle(rawShapeStyle);
@@ -2802,7 +5434,37 @@ function getClipZIndex(clip) {
 function normalizeZMode(mode) {
   return mode === "step" ? "step" : "linear";
 }
+var exportSession = null;
+function createExportRenderSession(clips) {
+  return {
+    clips,
+    anyRigZ: clips.some(isRigZOrderEnabled),
+    clipById: new Map(clips.map((c) => [c.id, c])),
+    sorted: /* @__PURE__ */ new WeakMap(),
+    subsets: /* @__PURE__ */ new WeakMap(),
+    effects: /* @__PURE__ */ new WeakMap()
+  };
+}
+function exportKeyframes(clip, key, predicate) {
+  const source = clip?.keyframes;
+  if (!Array.isArray(source)) return [];
+  if (!exportSession) return source.filter(predicate);
+  let fields2 = exportSession.subsets.get(source);
+  if (!fields2) exportSession.subsets.set(source, fields2 = /* @__PURE__ */ new Map());
+  if (!fields2.has(key)) fields2.set(key, source.filter(predicate));
+  return fields2.get(key);
+}
+function normalizedExportEffects(raw) {
+  if (!exportSession || !raw || typeof raw !== "object") return normalizeEffectSets(raw);
+  if (!exportSession.effects.has(raw)) exportSession.effects.set(raw, normalizeEffectSets(raw));
+  return exportSession.effects.get(raw);
+}
 function kfSorted(kfs) {
+  if (!exportSession) return kfSortedRaw(kfs);
+  if (!exportSession.sorted.has(kfs)) exportSession.sorted.set(kfs, kfSortedRaw(kfs));
+  return exportSession.sorted.get(kfs);
+}
+function kfSortedRaw(kfs) {
   for (let i = 1; i < kfs.length; i++) {
     if (kfs[i].time < kfs[i - 1].time) return [...kfs].sort((a, b) => a.time - b.time);
   }
@@ -2867,7 +5529,7 @@ function makeRenderOrderComparator(clips, currentTime, clipByIdIn = null) {
     return z;
   };
   const list = clips || [];
-  const anyRigZ = list.some(isRigZOrderEnabled);
+  const anyRigZ = exportSession?.clips === clips ? exportSession.anyRigZ : list.some(isRigZOrderEnabled);
   if (!anyRigZ) {
     const cmp2 = (a, b) => zOf(a) - zOf(b) || a.lane - b.lane || a.startTime - b.startTime;
     cmp2.keyOnly = (a, b) => zOf(a) - zOf(b);
@@ -2894,7 +5556,7 @@ function makeRenderOrderComparator(clips, currentTime, clipByIdIn = null) {
 function evaluateClipZIndex(clip, currentTime) {
   const baseZ = getClipZIndex(clip);
   const defaultMode = normalizeZMode(clip?.zMode);
-  const kfs = Array.isArray(clip?.keyframes) ? clip.keyframes.filter((k) => k && k.zIndex !== void 0 && k.zIndex !== null && !Number.isNaN(Number(k.zIndex))) : [];
+  const kfs = exportKeyframes(clip, "z", (k) => k && k.zIndex !== void 0 && k.zIndex !== null && !Number.isNaN(Number(k.zIndex)));
   if (kfs.length === 0) return baseZ;
   const sorted = kfSorted(kfs);
   const relT = currentTime - clip.startTime;
@@ -2982,7 +5644,7 @@ function evaluateClipTransformRaw(clip, currentTime) {
   const kfs = clip.keyframes;
   if (!kfs || kfs.length === 0) return base;
   const sorted = kfSorted(kfs);
-  const relT = currentTime - clip.startTime;
+  const relT = posterizeClipTime(clip, currentTime) - clip.startTime;
   if (relT <= sorted[0].time) {
     return {
       ...base,
@@ -3044,6 +5706,46 @@ function evaluateClipTransformRaw(clip, currentTime) {
   }
   return base;
 }
+var PIXEL_FILTER_KEYS = [
+  "grayscale",
+  "sepia",
+  "invert",
+  "temperature",
+  "vignette",
+  "pixelate",
+  "glow",
+  "posterize",
+  "grain"
+];
+function clampPixelFilterValue(key, v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 0;
+  switch (key) {
+    case "temperature":
+      return Math.max(-100, Math.min(100, n));
+    case "pixelate":
+      return Math.max(0, Math.min(40, n));
+    case "posterize": {
+      const r = Math.round(n);
+      return r >= 2 ? Math.min(16, r) : 0;
+    }
+    default:
+      return Math.max(0, Math.min(100, n));
+  }
+}
+function pickPixelFilters(f) {
+  const src = f && typeof f === "object" ? f : {};
+  const out = {};
+  for (const k of PIXEL_FILTER_KEYS) {
+    if (src[k] === void 0 || src[k] === null) continue;
+    const v = clampPixelFilterValue(k, src[k]);
+    if (v !== 0) out[k] = v;
+  }
+  return out;
+}
+function hasPixelFilters(f) {
+  return Object.keys(pickPixelFilters(f)).length > 0;
+}
 function normalizeFilters(flt) {
   const f = flt && typeof flt === "object" ? flt : {};
   const rawSilCol = String(f.silhouetteColor || "").trim();
@@ -3058,15 +5760,17 @@ function normalizeFilters(flt) {
     waveDistort: Math.max(0, Math.min(100, Number(f.waveDistort ?? 0) || 0)),
     waveFreq: Math.max(1, Math.min(30, Number(f.waveFreq ?? 8) || 8)),
     silhouetteColor: /^#[0-9a-fA-F]{6}$/.test(rawSilCol) ? rawSilCol.toLowerCase() : "#000000",
-    silhouetteStrength: Math.max(0, Math.min(100, Number(f.silhouetteStrength ?? 0) || 0))
+    silhouetteStrength: Math.max(0, Math.min(100, Number(f.silhouetteStrength ?? 0) || 0)),
+    // v8.1.3: 新フィルターは既定値でない項目だけが残る（バイト同一の担保）
+    ...pickPixelFilters(f)
   };
 }
 function evaluateClipFilters(clip, currentTime) {
   const base = normalizeFilters(clip?.filters);
-  const kfs = Array.isArray(clip?.keyframes) ? clip.keyframes.filter((k) => k && k.filters && typeof k.filters === "object") : [];
+  const kfs = exportKeyframes(clip, "filters", (k) => k && k.filters && typeof k.filters === "object");
   if (kfs.length === 0) return base;
   const sorted = kfSorted(kfs);
-  const relT = currentTime - clip.startTime;
+  const relT = posterizeClipTime(clip, currentTime) - clip.startTime;
   if (relT <= sorted[0].time) {
     return normalizeFilters(sorted[0].filters);
   }
@@ -3093,7 +5797,7 @@ function evaluateClipFilters(clip, currentTime) {
         silRgb0.g + (silRgb1.g - silRgb0.g) * t,
         silRgb0.b + (silRgb1.b - silRgb0.b) * t
       ) : s0 > 0.01 ? f0.silhouetteColor : f1.silhouetteColor;
-      return {
+      const interpolated = {
         brightness: f0.brightness + (f1.brightness - f0.brightness) * t,
         contrast: f0.contrast + (f1.contrast - f0.contrast) * t,
         saturate: f0.saturate + (f1.saturate - f0.saturate) * t,
@@ -3106,6 +5810,12 @@ function evaluateClipFilters(clip, currentTime) {
         silhouetteColor: silCol,
         silhouetteStrength: s0 + (s1 - s0) * t
       };
+      for (const k of PIXEL_FILTER_KEYS) {
+        const a = Number(f0[k] ?? 0) || 0;
+        const b = Number(f1[k] ?? 0) || 0;
+        if (a !== 0 || b !== 0) interpolated[k] = clampPixelFilterValue(k, a + (b - a) * t);
+      }
+      return interpolated;
     }
   }
   return base;
@@ -3135,7 +5845,7 @@ function normalizeMask(mask) {
 }
 function evaluateClipMask(clip, currentTime) {
   const base = normalizeMask(clip?.mask);
-  const kfs = Array.isArray(clip?.keyframes) ? clip.keyframes.filter((k) => k && k.mask && typeof k.mask === "object") : [];
+  const kfs = exportKeyframes(clip, "mask", (k) => k && k.mask && typeof k.mask === "object");
   if (kfs.length === 0) return base;
   const sorted = kfSorted(kfs);
   const relT = currentTime - clip.startTime;
@@ -3195,7 +5905,7 @@ function normalizeColorKeys(list) {
 }
 function evaluateClipColorKeys(clip, currentTime) {
   const baseKeys = normalizeColorKeys(clip?.colorKeys);
-  const kfs = Array.isArray(clip?.keyframes) ? clip.keyframes.filter((k) => Array.isArray(k.colorKeys)) : [];
+  const kfs = exportKeyframes(clip, "colorKeys", (k) => Array.isArray(k.colorKeys));
   if (kfs.length === 0) return baseKeys;
   const sorted = kfSorted(kfs);
   const relT = currentTime - clip.startTime;
@@ -3257,12 +5967,21 @@ var sourcePixelCache = /* @__PURE__ */ new WeakMap();
 var keyedCanvasCache = /* @__PURE__ */ new WeakMap();
 var clipTextBitmapCache = /* @__PURE__ */ new WeakMap();
 var TEXT_BITMAP_CACHE_MAX_PIXELS = 4 * 1024 * 1024;
+var SPARE_CANVAS_MAX = 24;
+var spareCanvases = [];
+function takeSpareCanvas() {
+  return spareCanvases.pop() || createScratchCanvas();
+}
+function giveSpareCanvas(canvas2) {
+  if (canvas2 && spareCanvases.length < SPARE_CANVAS_MAX) spareCanvases.push(canvas2);
+}
 var textBitmapCacheLru = /* @__PURE__ */ new Map();
 var textBitmapCachePixels = 0;
 function releaseTextBitmapCanvas(canvas2) {
   try {
     canvas2.width = 1;
     canvas2.height = 1;
+    giveSpareCanvas(canvas2);
   } catch (_) {
   }
 }
@@ -3289,6 +6008,7 @@ function trackTextBitmapCacheEntry(clip, entry) {
     textBitmapCacheLru.set(entry, true);
     textBitmapCachePixels += pixels;
   }
+  entry.lastFrame = downscaleFrameSerial;
   while (textBitmapCachePixels > TEXT_BITMAP_CACHE_MAX_PIXELS) {
     let victim = null;
     for (const e of textBitmapCacheLru.keys()) {
@@ -3296,6 +6016,9 @@ function trackTextBitmapCacheEntry(clip, entry) {
         victim = e;
         break;
       }
+    }
+    if (victim && downscaleFrameSerial - (victim.lastFrame || 0) < DOWNSCALE_PROTECT_FRAMES) {
+      for (const e of textBitmapCacheLru.keys()) if (e !== entry) victim = e;
     }
     if (!victim) break;
     removeTextBitmapCacheEntry(victim, { release: true });
@@ -3305,15 +6028,17 @@ function touchTextBitmapCacheEntry(entry) {
   if (!textBitmapCacheLru.has(entry)) return;
   textBitmapCacheLru.delete(entry);
   textBitmapCacheLru.set(entry, true);
+  entry.lastFrame = downscaleFrameSerial;
 }
 function getSourceImageData(srcCanvas) {
   const cached = sourcePixelCache.get(srcCanvas);
-  if (cached && cached.width === srcCanvas.width && cached.height === srcCanvas.height) {
+  const version = srcCanvas.__vsContentVersion || 0;
+  if (cached && cached.width === srcCanvas.width && cached.height === srcCanvas.height && cached.version === version) {
     return cached;
   }
   const sCtx = srcCanvas.getContext("2d", { willReadFrequently: true });
   const imgData = sCtx.getImageData(0, 0, srcCanvas.width, srcCanvas.height);
-  const entry = { width: srcCanvas.width, height: srcCanvas.height, data: imgData.data };
+  const entry = { width: srcCanvas.width, height: srcCanvas.height, data: imgData.data, version };
   sourcePixelCache.set(srcCanvas, entry);
   return entry;
 }
@@ -3336,6 +6061,28 @@ function getDownscaleScratch(which) {
 }
 var DOWNSCALE_CACHE_MAX_ENTRIES = 128;
 var DOWNSCALE_CACHE_MAX_PIXELS = 4 * 1024 * 1024;
+var DOWNSCALE_PROTECT_FRAMES = 4;
+var downscaleFrameSerial = 0;
+var DOWNSCALE_TRANSIENT_MAX = 6;
+var DOWNSCALE_TRANSIENT_MAX_PIXELS = 2 * 1024 * 1024;
+var downscaleTransient = [];
+function takeTransientDownCanvas(w, h) {
+  let i = downscaleTransient.findIndex((c) => c.width === w && c.height === h);
+  if (i < 0 && downscaleTransient.length >= DOWNSCALE_TRANSIENT_MAX) i = 0;
+  const canvas2 = i >= 0 ? downscaleTransient.splice(i, 1)[0] : takeSpareCanvas();
+  if (canvas2.width !== w || canvas2.height !== h) {
+    canvas2.width = w;
+    canvas2.height = h;
+  }
+  downscaleTransient.push(canvas2);
+  let px = downscaleTransient.reduce((sum, c) => sum + c.width * c.height, 0);
+  while (px > DOWNSCALE_TRANSIENT_MAX_PIXELS && downscaleTransient.length > 1) {
+    const old = downscaleTransient.shift();
+    px -= old.width * old.height;
+    releaseDownscaleCanvas(old);
+  }
+  return canvas2;
+}
 var downscaleCacheByDrawable = /* @__PURE__ */ new WeakMap();
 var downscaleCacheLru = /* @__PURE__ */ new Map();
 var downscaleCachePixels = 0;
@@ -3362,6 +6109,7 @@ function releaseDownscaleCanvas(canvas2) {
   try {
     canvas2.width = 1;
     canvas2.height = 1;
+    giveSpareCanvas(canvas2);
   } catch (_) {
   }
 }
@@ -3392,11 +6140,19 @@ function getSteppedDownCanvas(drawable, srcW, srcH, devW, devH) {
   if (existing && !existing.cleared && existing.srcW === srcW && existing.srcH === srcH && existing.version === version && existing.canvas.width === w && existing.canvas.height === h) {
     downscaleCacheLru.delete(existing);
     downscaleCacheLru.set(existing, true);
+    existing.lastFrame = downscaleFrameSerial;
     return existing.canvas;
   }
   pruneDeadDownscaleEntries();
-  const canvas2 = existing?.canvas || createScratchCanvas();
-  if (existing) removeDownscaleCacheEntry(existing);
+  if (existing) removeDownscaleCacheEntry(existing, { release: true });
+  const pixels = w * h;
+  while (downscaleCacheLru.size > 0 && (downscaleCacheLru.size + 1 > DOWNSCALE_CACHE_MAX_ENTRIES || downscaleCachePixels + pixels > DOWNSCALE_CACHE_MAX_PIXELS)) {
+    const oldest = downscaleCacheLru.keys().next().value;
+    if (downscaleFrameSerial - oldest.lastFrame < DOWNSCALE_PROTECT_FRAMES) break;
+    removeDownscaleCacheEntry(oldest, { release: true });
+  }
+  const keep = downscaleCacheLru.size === 0 || downscaleCacheLru.size + 1 <= DOWNSCALE_CACHE_MAX_ENTRIES && downscaleCachePixels + pixels <= DOWNSCALE_CACHE_MAX_PIXELS;
+  const canvas2 = keep ? takeSpareCanvas() : takeTransientDownCanvas(w, h);
   let cur = drawable;
   let curW = srcW;
   let curH = srcH;
@@ -3424,19 +6180,24 @@ function getSteppedDownCanvas(drawable, srcW, srcH, devW, devH) {
     curW = nw;
     curH = nh;
   }
-  const entry = { drawableRef: weakRefTo(drawable), bucketKey, canvas: canvas2, srcW, srcH, version, pixels: w * h };
+  if (!keep) return canvas2;
+  const entry = {
+    drawableRef: weakRefTo(drawable),
+    bucketKey,
+    canvas: canvas2,
+    srcW,
+    srcH,
+    version,
+    pixels,
+    lastFrame: downscaleFrameSerial
+  };
   if (!byBucket) {
     byBucket = /* @__PURE__ */ new Map();
     downscaleCacheByDrawable.set(drawable, byBucket);
   }
   byBucket.set(bucketKey, entry);
   downscaleCacheLru.set(entry, true);
-  downscaleCachePixels += entry.pixels;
-  while ((downscaleCacheLru.size > DOWNSCALE_CACHE_MAX_ENTRIES || downscaleCachePixels > DOWNSCALE_CACHE_MAX_PIXELS) && downscaleCacheLru.size > 1) {
-    const oldest = downscaleCacheLru.keys().next().value;
-    if (!oldest || oldest === entry) break;
-    removeDownscaleCacheEntry(oldest, { release: true });
-  }
+  downscaleCachePixels += pixels;
   return canvas2;
 }
 function drawDownscaledImageSmooth(ctx2, drawable, targetW, targetH) {
@@ -3482,6 +6243,11 @@ function drawDownscaledImageSmooth(ctx2, drawable, targetW, targetH) {
   } catch (_) {
   }
 }
+function getClipImageDrawable(srcCanvas, colorKeys, clip) {
+  if (!clipUsesDye(clip)) return getColorKeyedCanvas(srcCanvas, colorKeys);
+  const keySig = (colorKeys || []).filter((k) => k.enabled && k.strength > 0.01).map((k) => `${k.color}:${Math.round(k.tolerance)}:${Math.round(k.strength)}`).join("|");
+  return getDyedDrawable(srcCanvas, clip.dye, () => getColorKeyedCanvas(srcCanvas, colorKeys), keySig, downscaleFrameSerial) || getColorKeyedCanvas(srcCanvas, colorKeys);
+}
 var sharedVideoKeySrcCanvas = null;
 var sharedVideoKeyOutEntry = null;
 function getColorKeyedCanvas(srcDrawable, colorKeys) {
@@ -3495,7 +6261,7 @@ function getColorKeyedCanvas(srcDrawable, colorKeys) {
   let entry;
   if (isCanvas) {
     entry = keyedCanvasCache.get(srcDrawable);
-    if (entry && entry.signature === signature && entry.canvas.width === srcDrawable.width && entry.canvas.height === srcDrawable.height) {
+    if (entry && entry.signature === signature && entry.srcVersion === (srcDrawable.__vsContentVersion || 0) && entry.canvas.width === srcDrawable.width && entry.canvas.height === srcDrawable.height) {
       return entry.canvas;
     }
     src = getSourceImageData(srcDrawable);
@@ -3539,7 +6305,7 @@ function getColorKeyedCanvas(srcDrawable, colorKeys) {
   const srcBytes = src.data;
   const dstBytes = entry.outData.data;
   const maxRgbDist = 441.67295593;
-  const compiled = active.map((k) => {
+  const compiled2 = active.map((k) => {
     const { r, g, b } = hexToRgb(k.color);
     const fullAll = k.tolerance >= 100;
     const tolDist = k.tolerance / 100 * maxRgbDist;
@@ -3556,7 +6322,7 @@ function getColorKeyedCanvas(srcDrawable, colorKeys) {
       strength: Math.max(0, Math.min(1, k.strength / 100))
     };
   });
-  const kLen = compiled.length;
+  const kLen = compiled2.length;
   for (let i = 0; i < srcBytes.length; i += 4) {
     const r = srcBytes[i];
     const g = srcBytes[i + 1];
@@ -3571,7 +6337,7 @@ function getColorKeyedCanvas(srcDrawable, colorKeys) {
     }
     let remainAlpha = 1;
     for (let j = 0; j < kLen; j++) {
-      const ck = compiled[j];
+      const ck = compiled2[j];
       if (ck.fullAll) {
         remainAlpha *= 1 - ck.strength;
       } else {
@@ -3599,6 +6365,7 @@ function getColorKeyedCanvas(srcDrawable, colorKeys) {
   }
   entry.ctx.putImageData(entry.outData, 0, 0);
   entry.signature = signature;
+  entry.srcVersion = srcDrawable.__vsContentVersion || 0;
   entry.canvas.__vsContentVersion = (entry.canvas.__vsContentVersion || 0) + 1;
   return entry.canvas;
 }
@@ -3624,9 +6391,15 @@ function getVideoAssetFrameAt(asset, clip, elapsed, clipProgress) {
   const idx = Math.min(asset.frames.length - 1, Math.max(0, Math.floor(vidTime / vidDur * asset.frames.length)));
   return asset.frames[idx] || asset.canvas;
 }
-function computeClipRenderState({ clip, asset, effectiveTextStyle, effectiveShapeStyle = null, currentTime, width, height, audioLevel = 0 }) {
+function clipFitScale(fitModeRaw, srcW, srcH, width, height) {
+  const fitMode = fitModeRaw || "contain";
+  if (fitMode === "native" || fitMode === "none") return 1;
+  return fitMode === "cover" ? Math.max(width / srcW, height / srcH) : Math.min(width * 0.85 / srcW, height * 0.85 / srcH);
+}
+function computeClipRenderState({ clip, asset, effectiveTextStyle, effectiveShapeStyle = null, currentTime, width, height, audioLevel = 0, beatCtx = null }) {
   const transform = evaluateClipTransform(clip, currentTime);
-  const elapsed = currentTime - clip.startTime;
+  const evalTime = posterizeClipTime(clip, currentTime);
+  const elapsed = evalTime - clip.startTime;
   const clipDuration = Math.max(0.01, clip.endTime - clip.startTime);
   const clipProgress = Math.max(0, Math.min(1, elapsed / clipDuration));
   const remaining = clip.endTime - currentTime;
@@ -3637,8 +6410,7 @@ function computeClipRenderState({ clip, asset, effectiveTextStyle, effectiveShap
   const outFactor = outDur > 0 && remaining < outDur ? Math.max(0, remaining / outDur) : 1;
   const srcW = effectiveTextStyle ? width || STAGE_WIDTH : effectiveShapeStyle ? Number(effectiveShapeStyle.width || STAGE_WIDTH) : asset.logicalWidth || asset.canvas?.width || STAGE_WIDTH;
   const srcH = effectiveTextStyle ? 960 : effectiveShapeStyle ? Number(effectiveShapeStyle.height || STAGE_HEIGHT) : asset.logicalHeight || asset.canvas?.height || STAGE_HEIGHT;
-  const fitMode = clip.fitMode || "contain";
-  const fitScale = effectiveTextStyle || effectiveShapeStyle || fitMode === "native" || fitMode === "none" ? 1 : fitMode === "cover" ? Math.max(width / srcW, height / srcH) : Math.min(width * 0.85 / srcW, height * 0.85 / srcH);
+  const fitScale = effectiveTextStyle || effectiveShapeStyle ? 1 : clipFitScale(clip.fitMode, srcW, srcH, width, height);
   const drawW = srcW * fitScale;
   const drawH = srcH * fitScale;
   const reactZoom = Number(clip.audioReactive?.zoom || 0);
@@ -3721,6 +6493,23 @@ function computeClipRenderState({ clip, asset, effectiveTextStyle, effectiveShap
     case "cut":
     default:
       break;
+  }
+  const beatMod = normalizeBeatMod(clip.beatMod);
+  if (beatMod) {
+    const bpm = Math.max(1, Number(beatCtx?.bpm) || renderBeatContext.bpm);
+    const beatOffset = Number.isFinite(Number(beatCtx?.beatOffset)) ? Number(beatCtx.beatOffset) : renderBeatContext.beatOffset;
+    const beatsPerSec = bpm / 60;
+    if (beatMod.type === "spin") {
+      rot += beatMod.amount * Math.PI / 180 * (elapsed * beatsPerSec / beatMod.perBeat);
+    } else {
+      const gridBeats = Math.max(0, evalTime - beatOffset) * beatsPerSec;
+      const phase = gridBeats / beatMod.perBeat % 1;
+      if (beatMod.type === "bounce") {
+        ty -= Math.sin(Math.PI * phase) * beatMod.amount;
+      } else if (beatMod.type === "pulse") {
+        sc *= 1 + beatMod.amount / 100 * (0.5 - 0.5 * Math.cos(2 * Math.PI * phase));
+      }
+    }
   }
   return {
     transform,
@@ -3840,6 +6629,7 @@ function getJointFeatherScratch(w, h) {
 }
 var jointCapRadiusCache = /* @__PURE__ */ new WeakMap();
 var jointCapAlphaCache = /* @__PURE__ */ new WeakMap();
+var jointCapAlphaVersion = /* @__PURE__ */ new WeakMap();
 function measureJointCapRadius(srcCanvas, drawW, drawH, cx, cy, px0, py0) {
   const fallback = Math.max(2, Math.min(drawW, drawH) * 0.08);
   if (!srcCanvas || !srcCanvas.width || !srcCanvas.height) return fallback;
@@ -3864,14 +6654,16 @@ function measureJointCapRadius(srcCanvas, drawW, drawH, cx, cy, px0, py0) {
     byKey = /* @__PURE__ */ new Map();
     jointCapRadiusCache.set(srcCanvas, byKey);
   }
-  const key = `${Math.round(ix)},${Math.round(iy)},${nx.toFixed(2)},${ny.toFixed(2)},${sx.toFixed(3)}`;
+  const srcVersion = srcCanvas.__vsContentVersion || 0;
+  const key = `${Math.round(ix)},${Math.round(iy)},${nx.toFixed(2)},${ny.toFixed(2)},${sx.toFixed(3)},${srcVersion}`;
   if (byKey.size > 512) byKey.clear();
   if (byKey.has(key)) return byKey.get(key);
   let result = fallback;
   try {
     if (typeof srcCanvas.getContext === "function") {
       let data = jointCapAlphaCache.get(srcCanvas);
-      if (!data || data.length !== cw * ch * 4) {
+      if (!data || data.length !== cw * ch * 4 || jointCapAlphaVersion.get(srcCanvas) !== srcVersion) {
+        jointCapAlphaVersion.set(srcCanvas, srcVersion);
         data = srcCanvas.getContext("2d").getImageData(0, 0, cw, ch).data;
         jointCapAlphaCache.set(srcCanvas, data);
       }
@@ -4030,6 +6822,69 @@ function applyClipMaskPath(ctx2, drawW, drawH, mask) {
   ctx2.clip(mask.invert ? "evenodd" : "nonzero");
   if (angRad) ctx2.rotate(-angRad);
 }
+var WIPE_TRANSITION_IDS = ["wipeDiagonal", "irisCircle", "wipeDots"];
+function isWipeTransition(id) {
+  return WIPE_TRANSITION_IDS.includes(id);
+}
+function applyWipeClipPath(ctx2, drawW, drawH, transitionId, p) {
+  const prog = Math.max(0, Math.min(1, Number(p) || 0));
+  const halfW = drawW / 2;
+  const halfH = drawH / 2;
+  ctx2.beginPath();
+  if (prog >= 1) {
+    ctx2.rect(-halfW, -halfH, drawW, drawH);
+  } else if (transitionId === "irisCircle") {
+    const r = prog * 0.5 * Math.hypot(drawW, drawH);
+    if (r > 0.01) ctx2.arc(0, 0, r, 0, Math.PI * 2);
+  } else if (transitionId === "wipeDots") {
+    const cell = Math.max(24, Math.min(drawW, drawH) / 12);
+    const cols = Math.max(1, Math.ceil(drawW / cell));
+    const rows = Math.max(1, Math.ceil(drawH / cell));
+    const maxDelay = 0.5;
+    for (let gy = 0; gy < rows; gy++) {
+      for (let gx = 0; gx < cols; gx++) {
+        const diag = (gx + gy) / Math.max(1, cols + rows - 2);
+        const local = Math.max(0, Math.min(1, (prog * (1 + maxDelay) - diag * maxDelay) / 1));
+        const r = local * cell * 0.75;
+        if (r <= 0.01) continue;
+        const cx = -halfW + (gx + 0.5) * (drawW / cols);
+        const cy = -halfH + (gy + 0.5) * (drawH / rows);
+        ctx2.moveTo(cx + r, cy);
+        ctx2.arc(cx, cy, r, 0, Math.PI * 2);
+      }
+    }
+  } else {
+    const sOf = (x, y) => (x + halfW) / drawW + (y + halfH) / drawH;
+    const limit = 2 * prog;
+    let poly = [
+      [-halfW, -halfH],
+      [halfW, -halfH],
+      [halfW, halfH],
+      [-halfW, halfH]
+    ];
+    const out = [];
+    for (let j = 0; j < poly.length; j++) {
+      const p0 = poly[j];
+      const p1 = poly[(j + 1) % poly.length];
+      const s0 = sOf(p0[0], p0[1]);
+      const s1 = sOf(p1[0], p1[1]);
+      const in0 = s0 <= limit;
+      const in1 = s1 <= limit;
+      if (in0 !== in1) {
+        const t = (limit - s0) / (s1 - s0 || 1e-9);
+        out.push([p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t]);
+      }
+      if (in1) out.push(p1);
+    }
+    poly = out;
+    if (poly.length >= 3) {
+      ctx2.moveTo(poly[0][0], poly[0][1]);
+      for (let j = 1; j < poly.length; j++) ctx2.lineTo(poly[j][0], poly[j][1]);
+      ctx2.closePath();
+    }
+  }
+  ctx2.clip();
+}
 function deterministicHash01(seed) {
   const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
   return x - Math.floor(x);
@@ -4082,6 +6937,106 @@ function resolveClipAssetId(clip, currentTime, audioLevel = 0) {
     }
   }
   return manualAssetId || clip.assetId;
+}
+var isMorphableAsset = (a) => Boolean(a && a.canvas && !a.isVideo && !a.isAudio && !a.isText && !a.textStyle && !a.shapeStyle && a.mediaType !== "video" && a.mediaType !== "midi");
+function morphLayerFor(clip, asset, currentTime) {
+  const w = asset.logicalWidth || asset.canvas.width;
+  const h = asset.logicalHeight || asset.canvas.height;
+  const k = clipFitScale(clip.fitMode, w, h, STAGE_WIDTH, STAGE_HEIGHT);
+  const dw = w * k;
+  const dh = h * k;
+  const ax = Math.max(-50, Math.min(50, Number(clip.anchorX ?? 0) || 0)) / 100;
+  const ay = Math.max(-50, Math.min(50, Number(clip.anchorY ?? 0) || 0)) / 100;
+  const keys = evaluateClipColorKeys(clip, currentTime);
+  return {
+    id: asset.id,
+    drawable: getClipImageDrawable(asset.canvas, keys, clip),
+    // v8.2.0
+    base: asset.canvas,
+    geo: { x: -dw / 2 - ax * dw, y: -dh / 2 - ay * dh, w: dw, h: dh },
+    dw,
+    dh
+  };
+}
+function clipLocalMatrix(clip, currentTime) {
+  const t = evaluateClipTransform(clip, currentTime);
+  const r = t.rotation * Math.PI / 180;
+  const kx = Math.tan(Math.max(-75, Math.min(75, Number(t.skewX) || 0)) * Math.PI / 180);
+  const ky = Math.tan(Math.max(-75, Math.min(75, Number(t.skewY) || 0)) * Math.PI / 180);
+  const sx = t.scale * Math.max(0.1, Math.min(4, Number(t.scaleX ?? 1) || 1)) * (t.flipX ? -1 : 1);
+  const sy = t.scale * Math.max(0.1, Math.min(4, Number(t.scaleY ?? 1) || 1)) * (t.flipY ? -1 : 1);
+  const c = Math.cos(r);
+  const s = Math.sin(r);
+  return [(c - s * ky) * sx, (s + c * ky) * sx, (c * kx - s) * sy, (s * kx + c) * sy, t.x, t.y];
+}
+var mulMatrix = (m, n) => [
+  m[0] * n[0] + m[2] * n[1],
+  m[1] * n[0] + m[3] * n[1],
+  m[0] * n[2] + m[2] * n[3],
+  m[1] * n[2] + m[3] * n[3],
+  m[0] * n[4] + m[2] * n[5] + m[4],
+  m[1] * n[4] + m[3] * n[5] + m[5]
+];
+function morphStateAt(clip, currentTime) {
+  const t = posterizeClipTime(clip, currentTime);
+  const rel = Math.max(0, currentTime - (clip.startTime || 0));
+  const st2 = evaluateSwapMorph(clip, rel);
+  if (!st2 || t === currentTime) return st2;
+  return evaluateSwapMorph(clip, Math.max(st2.run.start, t - (clip.startTime || 0))) || st2;
+}
+function resolveClipMorph(clip, clipById, deckMap, currentTime, audioLevel = 0) {
+  if (!clip || clip.isRig || clip.textStyle || clip.shapeStyle || !Array.isArray(clip.assetSwaps) || clip.assetSwaps.length === 0) return null;
+  if (clip.parentId && clipById && clip.swapMorph?.follow !== false) {
+    let p = clipById.get(clip.parentId);
+    for (let hop = 0; p && hop < 12; hop++) {
+      if (clipUsesSwapMorph(p)) {
+        const st3 = morphStateAt(p, currentTime);
+        if (st3) {
+          const pStart = p.startTime || 0;
+          const pRel = currentTime - pStart;
+          const pick = (node) => resolveClipAssetId(clip, Math.max(clip.startTime || 0, pStart + clampToNode(node, pRel)), audioLevel);
+          const aId = pick(st3.a);
+          const bId = pick(st3.b);
+          if (aId === bId) return { singleId: bId };
+          const side2 = plainSideOf(st3.m, st3.wNew);
+          if (side2) return { singleId: side2 === "a" ? aId : bId };
+          const assetA2 = deckMap[aId];
+          const assetB2 = deckMap[bId];
+          if (!isMorphableAsset(assetA2) || !isMorphableAsset(assetB2)) return { singleId: st3.wNew >= 0.5 ? bId : aId };
+          const pA = deckMap[st3.a.assetId];
+          const pB = deckMap[st3.b.assetId];
+          let parent = null;
+          if (isMorphableAsset(pA) && isMorphableAsset(pB)) {
+            let matrix = clipLocalMatrix(clip, currentTime);
+            for (let child = clipById.get(clip.parentId); child && child !== p; child = clipById.get(child.parentId)) {
+              matrix = mulMatrix(clipLocalMatrix(child, currentTime), matrix);
+            }
+            parent = {
+              layerA: morphLayerFor(p, pA, currentTime),
+              layerB: morphLayerFor(p, pB, currentTime),
+              m: st3.m,
+              matrix
+            };
+          }
+          return { assetA: assetA2, assetB: assetB2, m: st3.m, w: st3.wNew, parent };
+        }
+      }
+      p = p.parentId ? clipById.get(p.parentId) : null;
+    }
+  }
+  if (!clipUsesSwapMorph(clip)) return null;
+  const st2 = morphStateAt(clip, currentTime);
+  if (!st2) return null;
+  if (clip.autoLipSync?.enabled || clip.autoBlink?.enabled) {
+    const manual = resolveClipAssetId({ ...clip, autoLipSync: null, autoBlink: null }, currentTime, audioLevel);
+    if (resolveClipAssetId(clip, currentTime, audioLevel) !== manual) return null;
+  }
+  const side = plainSideOf(st2.m, st2.w);
+  if (side) return { singleId: side === "a" ? st2.a.assetId : st2.b.assetId };
+  const assetA = deckMap[st2.a.assetId];
+  const assetB = deckMap[st2.b.assetId];
+  if (!isMorphableAsset(assetA) || !isMorphableAsset(assetB)) return null;
+  return { assetA, assetB, m: st2.m, w: st2.w, parent: null };
 }
 function normalizeAutoEyeSaccade(cfg) {
   if (!cfg || typeof cfg !== "object") {
@@ -4338,6 +7293,465 @@ function blurShadowDraw(c, src, r, dx, dy, blurPx) {
   }
   c.drawImage(out.canvas, out.sx, out.sy, out.sw, out.sh, r.x + dx - out.pad, r.y + dy - out.pad, out.sw * out.scale, out.sh * out.scale);
 }
+function applyClipColorPixelOps(data, f, frameIndex = 0) {
+  const gray = Math.max(0, Math.min(100, Number(f?.grayscale ?? 0) || 0)) / 100;
+  const sepia = Math.max(0, Math.min(100, Number(f?.sepia ?? 0) || 0)) / 100;
+  const invert = Math.max(0, Math.min(100, Number(f?.invert ?? 0) || 0)) / 100;
+  const temp = Math.max(-100, Math.min(100, Number(f?.temperature ?? 0) || 0));
+  const posterizeRaw = Math.round(Number(f?.posterize ?? 0) || 0);
+  const levels = posterizeRaw >= 2 ? Math.min(16, posterizeRaw) : 0;
+  const grain = Math.max(0, Math.min(100, Number(f?.grain ?? 0) || 0));
+  if (gray <= 0 && sepia <= 0 && invert <= 0 && temp === 0 && levels === 0 && grain <= 0) return;
+  const tempR = temp * 0.28;
+  const tempG = temp * 0.06;
+  const tempB = -temp * 0.28;
+  const step = levels > 0 ? 255 / (levels - 1) : 0;
+  const grainAmp = grain * 1.27;
+  let seed = Math.floor(Math.abs(frameIndex) || 0) * 2654435761 >>> 0;
+  for (let i = 0; i < data.length; i += 4) {
+    let r = data[i];
+    let g = data[i + 1];
+    let b = data[i + 2];
+    if (gray > 0) {
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      r += (lum - r) * gray;
+      g += (lum - g) * gray;
+      b += (lum - b) * gray;
+    }
+    if (sepia > 0) {
+      const sr = 0.393 * r + 0.769 * g + 0.189 * b;
+      const sg = 0.349 * r + 0.686 * g + 0.168 * b;
+      const sb = 0.272 * r + 0.534 * g + 0.131 * b;
+      r += (sr - r) * sepia;
+      g += (sg - g) * sepia;
+      b += (sb - b) * sepia;
+    }
+    if (invert > 0) {
+      r += (255 - r - r) * invert;
+      g += (255 - g - g) * invert;
+      b += (255 - b - b) * invert;
+    }
+    if (temp !== 0) {
+      r += tempR;
+      g += tempG;
+      b += tempB;
+    }
+    if (levels > 0) {
+      r = Math.round(r / step) * step;
+      g = Math.round(g / step) * step;
+      b = Math.round(b / step) * step;
+    }
+    if (grainAmp > 0) {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      seed >>>= 0;
+      const n = (seed / 4294967296 - 0.5) * 2 * grainAmp;
+      r += n;
+      g += n;
+      b += n;
+    }
+    data[i] = r;
+    data[i + 1] = g;
+    data[i + 2] = b;
+  }
+}
+var fxScratchStore = { content: null, work: null, aux: null, blur: null, effectContent: null };
+function getFxScratch(role, w, h) {
+  let c = fxScratchStore[role];
+  if (!c) {
+    c = createScratchCanvas();
+    fxScratchStore[role] = c;
+  }
+  const cw = Math.max(1, Math.round(w));
+  const ch = Math.max(1, Math.round(h));
+  if (c.width !== cw || c.height !== ch) {
+    c.width = cw;
+    c.height = ch;
+  }
+  return c;
+}
+function resetFxCtx(x, w, h) {
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  x.globalCompositeOperation = "source-over";
+  x.globalAlpha = 1;
+  x.filter = "none";
+  x.clearRect(0, 0, w, h);
+}
+function blurCanvasCopy(src, blurPx) {
+  const w = src.width;
+  const h = src.height;
+  if (!w || !h || !(blurPx > 0)) return src;
+  const forced = globalThis.__VST_FORCE_BLUR || (globalThis.__VST_FORCE_GL_BLUR ? "webgl" : "");
+  const out = getFxScratch("blur", w, h);
+  const octx = out.getContext("2d");
+  resetFxCtx(octx, w, h);
+  if (!forced && canvasBlurFilterSupported(createScratchCanvas)) {
+    octx.filter = `blur(${blurPx.toFixed(2)}px)`;
+    octx.drawImage(src, 0, 0);
+    octx.filter = "none";
+    return out;
+  }
+  const blurred = forced === "webgl" ? glBlurRegion(src, { x: 0, y: 0, w, h }, blurPx) : canvasBlurRegion(src, { x: 0, y: 0, w, h }, blurPx);
+  if (!blurred) {
+    octx.drawImage(src, 0, 0);
+    return out;
+  }
+  octx.drawImage(
+    blurred.canvas,
+    blurred.sx,
+    blurred.sy,
+    blurred.sw,
+    blurred.sh,
+    -blurred.pad,
+    -blurred.pad,
+    blurred.sw * blurred.scale,
+    blurred.sh * blurred.scale
+  );
+  return out;
+}
+function renderClipFxCanvas(srcCanvas, f, frameIndex = 0) {
+  const w = srcCanvas.width;
+  const h = srcCanvas.height;
+  const blurPx = Math.max(0, Number(f?.blur ?? 0) || 0);
+  const glow = Math.max(0, Math.min(100, Number(f?.glow ?? 0) || 0));
+  const glowRadius = glow > 0 ? 4 + glow * 0.16 : 0;
+  const pad = Math.ceil(Math.max(blurPx, glowRadius) * 3) + 2;
+  const cw = w + pad * 2;
+  const ch = h + pad * 2;
+  let work = getFxScratch("work", cw, ch);
+  let wctx = work.getContext("2d");
+  resetFxCtx(wctx, cw, ch);
+  wctx.drawImage(srcCanvas, pad, pad);
+  const block = Math.max(0, Math.min(40, Number(f?.pixelate ?? 0) || 0));
+  if (block > 1) {
+    const small = getFxScratch("aux", Math.max(1, Math.round(cw / block)), Math.max(1, Math.round(ch / block)));
+    const sctx = small.getContext("2d");
+    resetFxCtx(sctx, small.width, small.height);
+    sctx.imageSmoothingEnabled = false;
+    sctx.drawImage(work, 0, 0, small.width, small.height);
+    resetFxCtx(wctx, cw, ch);
+    wctx.imageSmoothingEnabled = false;
+    wctx.drawImage(small, 0, 0, small.width, small.height, 0, 0, cw, ch);
+    wctx.imageSmoothingEnabled = true;
+  }
+  if (blurPx > 0.05) {
+    const blurred = blurCanvasCopy(work, blurPx);
+    if (blurred !== work) {
+      resetFxCtx(wctx, cw, ch);
+      wctx.drawImage(blurred, 0, 0);
+    }
+  }
+  const vignette = Math.max(0, Math.min(100, Number(f?.vignette ?? 0) || 0));
+  const needsPixelOps = (Number(f?.grayscale ?? 0) || 0) > 0 || (Number(f?.sepia ?? 0) || 0) > 0 || (Number(f?.invert ?? 0) || 0) > 0 || (Number(f?.temperature ?? 0) || 0) !== 0 || (Number(f?.posterize ?? 0) || 0) >= 2 || (Number(f?.grain ?? 0) || 0) > 0;
+  if (needsPixelOps || vignette > 0) {
+    try {
+      const img = wctx.getImageData(0, 0, cw, ch);
+      if (needsPixelOps) applyClipColorPixelOps(img.data, f, frameIndex);
+      wctx.putImageData(img, 0, 0);
+    } catch (_) {
+    }
+    if (vignette > 0) {
+      const cx = cw / 2;
+      const cy = ch / 2;
+      const r0 = Math.min(cw, ch) * 0.36;
+      const r1 = Math.hypot(cw, ch) / 2;
+      const grad = wctx.createRadialGradient(cx, cy, r0, cx, cy, r1);
+      grad.addColorStop(0, "rgba(0,0,0,0)");
+      grad.addColorStop(1, `rgba(0,0,0,${(vignette / 100 * 0.85).toFixed(3)})`);
+      wctx.save();
+      wctx.globalCompositeOperation = "source-atop";
+      wctx.fillStyle = grad;
+      wctx.fillRect(0, 0, cw, ch);
+      wctx.restore();
+    }
+  }
+  let glowCanvas = null;
+  if (glow > 0) {
+    glowCanvas = blurCanvasCopy(work, glowRadius);
+  }
+  return { canvas: work, pad, glowCanvas, glowStrength: glow / 100 };
+}
+var rasterEffectCache = /* @__PURE__ */ new WeakMap();
+var rasterEffectCacheQueue = [];
+var rasterEffectCacheEntries = 0;
+var rasterEffectCachePixels = 0;
+var RASTER_EFFECT_CACHE_MAX_ENTRIES = 96;
+var RASTER_EFFECT_CACHE_MAX_PIXELS = 24 * 1024 * 1024;
+function makeRasterCanvas(w, h) {
+  const c = createScratchCanvas();
+  c.width = Math.max(1, Math.round(w));
+  c.height = Math.max(1, Math.round(h));
+  return c;
+}
+function parseRasterEffectColor(value) {
+  const raw = String(value || "").trim();
+  const hex = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.exec(raw);
+  if (hex) {
+    const h = hex[1];
+    if (h.length === 3) return [0, 1, 2].map((i) => parseInt(h[i] + h[i], 16)).concat(1);
+    return [
+      parseInt(h.slice(0, 2), 16),
+      parseInt(h.slice(2, 4), 16),
+      parseInt(h.slice(4, 6), 16),
+      h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1
+    ];
+  }
+  const fn = /^rgba?\(\s*([0-9.]+%?)\s*,\s*([0-9.]+%?)\s*,\s*([0-9.]+%?)\s*(?:,\s*([0-9.]+%?)\s*)?\)$/.exec(raw);
+  if (fn) {
+    const chan = (v) => v.endsWith("%") ? parseFloat(v) / 100 * 255 : parseFloat(v);
+    const a = fn[4] === void 0 ? 1 : fn[4].endsWith("%") ? parseFloat(fn[4]) / 100 : parseFloat(fn[4]);
+    return [chan(fn[1]), chan(fn[2]), chan(fn[3]), Math.max(0, Math.min(1, a))];
+  }
+  if (raw === "transparent") return [0, 0, 0, 0];
+  try {
+    const c = makeRasterCanvas(1, 1);
+    const x = c.getContext("2d");
+    x.fillStyle = raw || "#000000";
+    x.fillRect(0, 0, 1, 1);
+    const d = x.getImageData(0, 0, 1, 1).data;
+    return [d[0], d[1], d[2], d[3] / 255];
+  } catch (_) {
+    return [0, 0, 0, 1];
+  }
+}
+function expandRasterState(state, left, top, right = left, bottom = top) {
+  const l = Math.max(0, Math.ceil(left));
+  const t = Math.max(0, Math.ceil(top));
+  const r = Math.max(0, Math.ceil(right));
+  const b = Math.max(0, Math.ceil(bottom));
+  if (l === 0 && t === 0 && r === 0 && b === 0) return state;
+  const canvas2 = makeRasterCanvas(state.canvas.width + l + r, state.canvas.height + t + b);
+  const ctx2 = canvas2.getContext("2d");
+  ctx2.drawImage(state.canvas, l, t);
+  return { canvas: canvas2, padX: state.padX + l, padY: state.padY + t };
+}
+function applyRasterFilterEffect(state, filter, frameIndex) {
+  const fx = renderClipFxCanvas(state.canvas, filter, frameIndex);
+  const canvas2 = makeRasterCanvas(fx.canvas.width, fx.canvas.height);
+  const ctx2 = canvas2.getContext("2d");
+  if (fx.glowCanvas && fx.glowStrength > 0) {
+    ctx2.save();
+    ctx2.globalCompositeOperation = "screen";
+    ctx2.globalAlpha = Math.min(1, fx.glowStrength);
+    ctx2.drawImage(fx.glowCanvas, 0, 0);
+    ctx2.restore();
+  }
+  ctx2.drawImage(fx.canvas, 0, 0);
+  return { canvas: canvas2, padX: state.padX + fx.pad, padY: state.padY + fx.pad };
+}
+function applyRasterHalftone(state, scale) {
+  const canvas2 = makeRasterCanvas(state.canvas.width, state.canvas.height);
+  const ctx2 = canvas2.getContext("2d", { willReadFrequently: true });
+  ctx2.drawImage(state.canvas, 0, 0);
+  const img = ctx2.getImageData(0, 0, canvas2.width, canvas2.height);
+  const data = img.data;
+  const pitch = Math.max(3, Math.min(40, Number(scale) || 8));
+  const dotRadius = pitch * 0.34;
+  const cx = canvas2.width / 2;
+  const cy = canvas2.height / 2;
+  for (let y = 0; y < canvas2.height; y++) {
+    const gy = ((y - cy) % pitch + pitch) % pitch - pitch / 2;
+    for (let x = 0; x < canvas2.width; x++) {
+      const i = (y * canvas2.width + x) * 4;
+      if (data[i + 3] === 0) continue;
+      const gx = ((x - cx) % pitch + pitch) % pitch - pitch / 2;
+      const dot = Math.max(0, Math.min(1, dotRadius - Math.sqrt(gx * gx + gy * gy) + 0.5));
+      const factor = 1 - 0.48 * dot;
+      data[i] *= factor;
+      data[i + 1] *= factor;
+      data[i + 2] *= factor;
+    }
+  }
+  ctx2.putImageData(img, 0, 0);
+  return { canvas: canvas2, padX: state.padX, padY: state.padY };
+}
+function applyRasterSilhouette(state, fx) {
+  const canvas2 = makeRasterCanvas(state.canvas.width, state.canvas.height);
+  const ctx2 = canvas2.getContext("2d");
+  ctx2.drawImage(state.canvas, 0, 0);
+  ctx2.save();
+  ctx2.globalCompositeOperation = "source-atop";
+  ctx2.globalAlpha = Math.max(0, Math.min(1, (Number(fx.strength) || 0) / 100));
+  ctx2.fillStyle = fx.color || "#000000";
+  ctx2.fillRect(0, 0, canvas2.width, canvas2.height);
+  ctx2.restore();
+  return { canvas: canvas2, padX: state.padX, padY: state.padY };
+}
+function applyRasterOutline(state, width, color) {
+  const w = Math.max(0, Math.min(48, Number(width) || 0));
+  if (!(w > 0)) return state;
+  const expanded = expandRasterState(state, Math.ceil(w) + 2, Math.ceil(w) + 2);
+  const { canvas: canvas2 } = expanded;
+  const ctx2 = canvas2.getContext("2d", { willReadFrequently: true });
+  const img = ctx2.getImageData(0, 0, canvas2.width, canvas2.height);
+  const alpha = new Uint8Array(canvas2.width * canvas2.height);
+  for (let i = 0; i < alpha.length; i++) alpha[i] = img.data[i * 4 + 3];
+  const sdf = computeGlyphSignedDistance(alpha, canvas2.width, canvas2.height);
+  const rgba = parseRasterEffectColor(color);
+  const out = ctx2.createImageData(canvas2.width, canvas2.height);
+  const px = out.data;
+  for (let i = 0; i < alpha.length; i++) {
+    const layerA = Math.max(0, Math.min(1, w - sdf[i] + 0.5)) * rgba[3];
+    const srcA = img.data[i * 4 + 3] / 255;
+    const outA = srcA + layerA * (1 - srcA);
+    if (outA <= 0) continue;
+    const o = i * 4;
+    px[o] = (img.data[o] * srcA + rgba[0] * layerA * (1 - srcA)) / outA;
+    px[o + 1] = (img.data[o + 1] * srcA + rgba[1] * layerA * (1 - srcA)) / outA;
+    px[o + 2] = (img.data[o + 2] * srcA + rgba[2] * layerA * (1 - srcA)) / outA;
+    px[o + 3] = outA * 255;
+  }
+  ctx2.putImageData(out, 0, 0);
+  return expanded;
+}
+function applyRasterShadow(state, fx) {
+  const dx = Math.max(-256, Math.min(256, Number(fx.dx) || 0));
+  const dy = Math.max(-256, Math.min(256, Number(fx.dy) || 0));
+  if (dx === 0 && dy === 0) return state;
+  const expanded = expandRasterState(
+    state,
+    Math.max(0, -dx) + 2,
+    Math.max(0, -dy) + 2,
+    Math.max(0, dx) + 2,
+    Math.max(0, dy) + 2
+  );
+  const src = state.canvas;
+  const sil = makeRasterCanvas(src.width, src.height);
+  const silCtx = sil.getContext("2d");
+  silCtx.drawImage(src, 0, 0);
+  silCtx.save();
+  silCtx.globalCompositeOperation = "source-in";
+  silCtx.fillStyle = fx.color || "rgba(0,0,0,0.55)";
+  silCtx.fillRect(0, 0, sil.width, sil.height);
+  silCtx.restore();
+  const canvas2 = makeRasterCanvas(expanded.canvas.width, expanded.canvas.height);
+  const ctx2 = canvas2.getContext("2d");
+  const originX = expanded.padX - state.padX;
+  const originY = expanded.padY - state.padY;
+  ctx2.drawImage(sil, originX + dx, originY + dy);
+  ctx2.drawImage(src, originX, originY);
+  return { canvas: canvas2, padX: expanded.padX, padY: expanded.padY };
+}
+function applyRasterWave(state, fx, elapsed) {
+  const amplitude = Math.max(0, Math.min(80, Number(fx.amplitude) || 0));
+  if (!(amplitude > 0)) return state;
+  const expanded = expandRasterState(state, Math.ceil(amplitude) + 2, 0);
+  const canvas2 = makeRasterCanvas(expanded.canvas.width, expanded.canvas.height);
+  const ctx2 = canvas2.getContext("2d");
+  const originX = expanded.padX - state.padX;
+  const src = state.canvas;
+  const sliceH = Math.max(4, Math.ceil(src.height / 160));
+  for (let y = 0; y < src.height; y += sliceH) {
+    const h = Math.min(sliceH, src.height - y);
+    const offset = computeWaveOffset(fx, y + h / 2 - src.height / 2, elapsed);
+    ctx2.drawImage(src, 0, y, src.width, h, originX + offset, y, src.width, h);
+  }
+  return { canvas: canvas2, padX: expanded.padX, padY: expanded.padY };
+}
+function applyRasterDilate(state, fx) {
+  const amount = Math.max(0, Math.min(48, Number(fx.amount) || 0));
+  if (!(amount > 0)) return state;
+  if (fx.color) return applyRasterOutline(state, amount, fx.color);
+  const expanded = expandRasterState(state, Math.ceil(amount) + 2, Math.ceil(amount) + 2);
+  const canvas2 = makeRasterCanvas(expanded.canvas.width, expanded.canvas.height);
+  const ctx2 = canvas2.getContext("2d");
+  const originX = expanded.padX - state.padX;
+  const originY = expanded.padY - state.padY;
+  const step = Math.max(1, amount / 8);
+  for (let oy = -amount; oy <= amount; oy += step) {
+    for (let ox = -amount; ox <= amount; ox += step) {
+      if (ox * ox + oy * oy > amount * amount) continue;
+      ctx2.drawImage(state.canvas, originX + ox, originY + oy);
+    }
+  }
+  ctx2.drawImage(state.canvas, originX, originY);
+  return { canvas: canvas2, padX: expanded.padX, padY: expanded.padY };
+}
+function renderRasterEffectChain(srcCanvas, effects, frameIndex = 0, elapsed = 0) {
+  let state = { canvas: srcCanvas, padX: 0, padY: 0 };
+  for (const fx of Array.isArray(effects) ? effects : []) {
+    switch (fx.type) {
+      case "halftone":
+        state = applyRasterHalftone(state, fx.scale);
+        break;
+      case "outline":
+      case "outline2":
+        state = applyRasterOutline(state, fx.width, fx.color);
+        break;
+      case "shadow":
+        state = applyRasterShadow(state, fx);
+        break;
+      case "dilate":
+        state = applyRasterDilate(state, fx);
+        break;
+      case "wave":
+        state = applyRasterWave(state, fx, elapsed);
+        break;
+      case "silhouette":
+        state = applyRasterSilhouette(state, fx);
+        break;
+      case "grayscale":
+      case "sepia":
+      case "invert":
+      case "temperature":
+      case "vignette":
+      case "pixelate":
+      case "glow":
+      case "grain":
+      case "blur":
+        state = applyRasterFilterEffect(state, { [fx.type]: fx.amount }, frameIndex);
+        break;
+      case "posterize":
+        state = applyRasterFilterEffect(state, { posterize: fx.levels }, frameIndex);
+        break;
+      default:
+        break;
+    }
+  }
+  if (state.canvas === srcCanvas) {
+    const canvas2 = makeRasterCanvas(srcCanvas.width, srcCanvas.height);
+    canvas2.getContext("2d").drawImage(srcCanvas, 0, 0);
+    state = { canvas: canvas2, padX: state.padX, padY: state.padY };
+  }
+  return state;
+}
+function getCachedRasterEffectChain(sourceCanvas, contentCanvas, effects, frameIndex, elapsed = 0) {
+  const hasGrain = effects.some((fx) => fx.type === "grain" && fx.amount > 0 || fx.type === "wave" && fx.amplitude > 0);
+  const key = JSON.stringify([
+    contentCanvas.width,
+    contentCanvas.height,
+    sourceCanvas?.__vsContentVersion || 0,
+    hasGrain ? frameIndex : 0,
+    effects
+  ]);
+  let byKey = sourceCanvas ? rasterEffectCache.get(sourceCanvas) : null;
+  if (byKey?.has(key)) {
+    const hit = byKey.get(key);
+    const qi = rasterEffectCacheQueue.findIndex((e) => e.byKey === byKey && e.key === key);
+    if (qi >= 0) rasterEffectCacheQueue.push(rasterEffectCacheQueue.splice(qi, 1)[0]);
+    return hit;
+  }
+  const result = renderRasterEffectChain(contentCanvas, effects, frameIndex, elapsed);
+  if (!sourceCanvas) return result;
+  if (!byKey) {
+    byKey = /* @__PURE__ */ new Map();
+    rasterEffectCache.set(sourceCanvas, byKey);
+  }
+  const pixels = result.canvas.width * result.canvas.height;
+  byKey.set(key, result);
+  rasterEffectCacheQueue.push({ byKey, key, pixels });
+  rasterEffectCacheEntries += 1;
+  rasterEffectCachePixels += pixels;
+  while ((rasterEffectCacheEntries > RASTER_EFFECT_CACHE_MAX_ENTRIES || rasterEffectCachePixels > RASTER_EFFECT_CACHE_MAX_PIXELS) && rasterEffectCacheQueue.length > 1) {
+    const victim = rasterEffectCacheQueue.shift();
+    if (victim.byKey.delete(victim.key)) {
+      rasterEffectCacheEntries -= 1;
+      rasterEffectCachePixels -= victim.pixels;
+    }
+  }
+  return result;
+}
 function srClipped(c, r, fn) {
   if (!r) return;
   c.save();
@@ -4360,11 +7774,15 @@ var renderProfile = {
 };
 var profNow = () => typeof performance !== "undefined" ? performance.now() : Date.now();
 function renderStageFrame(opts) {
+  const previousSession = exportSession;
+  exportSession = opts?.isExport && opts?.exportSession?.clips === opts.clips ? opts.exportSession : null;
   frameTransformCache = { time: opts?.currentTime, map: /* @__PURE__ */ new Map() };
+  downscaleFrameSerial += 1;
   const t0 = renderProfile.on ? profNow() : 0;
   try {
     return renderStageFrameImpl(opts);
   } finally {
+    exportSession = previousSession;
     frameTransformCache = null;
     if (renderProfile.on) {
       renderProfile.ms.total += profNow() - t0;
@@ -4396,9 +7814,22 @@ function renderStageFrameImpl({
   // v8.1.0: 論理ステージ幅の明示指定 (省略時はモジュール状態)
   stageHeight = null,
   // v8.1.0: 論理ステージ高さの明示指定 (省略時はモジュール状態)
+  bpm = null,
+  // v8.1.6: beatMod 用の拍コンテキスト (省略時はモジュール状態)
+  beatOffset = null,
+  // v8.1.6: 同上
+  effectSets = null,
+  // v8.1.7: プロジェクト定義エフェクトセット (省略時はモジュール状態)
+  textEffectSets = null,
+  // 旧引数名の互換受け口
   shadowQuality = "full"
   // v6.18.8: 'full'（本番どおり）| 'lite'（影だけ半分の解像度）| 'off'（影なし）。書き出しは常に 'full'
 }) {
+  const beatCtx = {
+    bpm: Number.isFinite(Number(bpm)) && Number(bpm) > 0 ? Number(bpm) : renderBeatContext.bpm,
+    beatOffset: Number.isFinite(Number(beatOffset)) ? Number(beatOffset) : renderBeatContext.beatOffset
+  };
+  const projectEffectSets = effectSets !== null && effectSets !== void 0 ? normalizedExportEffects(effectSets) : textEffectSets !== null && textEffectSets !== void 0 ? normalizedExportEffects(textEffectSets) : getRenderEffectSets();
   const stageOverride = normalizeStageSize({ width: stageWidth, height: stageHeight });
   const stageW = stageOverride?.width ?? STAGE_WIDTH;
   const stageH = stageOverride?.height ?? STAGE_HEIGHT;
@@ -4443,10 +7874,9 @@ function renderStageFrameImpl({
   }
   const hasSolo = Array.isArray(soloLanes) && soloLanes.some(Boolean);
   const soloGroupSet = Array.isArray(soloGroupIds) && soloGroupIds.length > 0 ? new Set(soloGroupIds) : null;
-  const clipById = /* @__PURE__ */ new Map();
-  (clips || []).forEach((c) => clipById.set(c.id, c));
+  const clipById = exportSession?.clipById || new Map((clips || []).map((c) => [c.id, c]));
   const renderOrder = makeRenderOrderComparator(clips, currentTime, clipById);
-  const sortedClips = [...clips].filter((c) => {
+  const sortedClips = clips.filter((c) => {
     if (soloGroupSet && !soloGroupSet.has(c.groupId)) return false;
     if (hasSolo) {
       if (!soloLanes[c.lane]) return false;
@@ -4553,10 +7983,36 @@ function renderStageFrameImpl({
     }
     const lipLevel = vocalAudioLevel !== null && vocalAudioLevel !== void 0 ? vocalAudioLevel : audioLevel;
     const resolvedAssetId = resolveClipAssetId(clip, currentTime, fastMode ? 0 : lipLevel);
-    const asset = deckMap[resolvedAssetId] || deckMap[clip.assetId];
-    const effectiveTextStyle = clip.textStyle || asset?.textStyle || null;
-    const effectiveShapeStyle = !effectiveTextStyle ? clip.shapeStyle || asset?.shapeStyle || null : null;
+    const morph = resolveClipMorph(clip, clipById, deckMap, currentTime, fastMode ? 0 : lipLevel);
+    const asset = morph && (morph.singleId ? deckMap[morph.singleId] : morph.w >= 0.5 ? morph.assetB : morph.assetA) || deckMap[resolvedAssetId] || deckMap[clip.assetId];
+    const morphPair = morph && !morph.singleId ? morph : null;
+    const rawTextStyle = clip.textStyle || asset?.textStyle || null;
+    const rawShapeStyle = !rawTextStyle ? clip.shapeStyle || asset?.shapeStyle || null : null;
+    const effectSetName = normalizeEffectSetName(clip.effectSet);
+    const clipKind = rawTextStyle ? "text" : rawShapeStyle || asset?.mediaType === "midi" || asset?.isAudio ? null : asset?.isVideo || asset?.mediaType === "video" ? "video" : asset ? "image" : null;
+    const resolvedEffectSet = effectSetName ? resolveEffectSet(effectSetName, projectEffectSets, clipKind) : null;
+    const rasterEffects = (clipKind === "image" || clipKind === "video") && resolvedEffectSet?.found ? resolvedEffectSet.applicable.filter((fx) => fx.type !== "jellyWobble") : [];
+    const jellyEffects = resolvedEffectSet?.found ? resolvedEffectSet.applicable.filter((fx) => fx.type === "jellyWobble") : [];
+    const textWaveEffects = clipKind === "text" && resolvedEffectSet?.found ? resolvedEffectSet.applicable.filter((fx) => fx.type === "wave") : [];
+    const rasterEffectTypes = new Set(rasterEffects.map((fx) => fx.type));
+    const rasterPadEstimate = rasterEffects.reduce((sum, fx) => {
+      if (fx.type === "outline" || fx.type === "outline2" || fx.type === "dilate") {
+        return sum + Math.ceil(Number(fx.width ?? fx.amount) || 0) + 2;
+      }
+      if (fx.type === "shadow") return sum + Math.max(Math.abs(fx.dx), Math.abs(fx.dy)) + 2;
+      if (fx.type === "wave") return sum + Math.ceil(Number(fx.amplitude) || 0) + 2;
+      if (fx.type === "blur") return sum + Math.ceil((Number(fx.amount) || 0) * 3) + 2;
+      if (fx.type === "glow") return sum + Math.ceil((4 + (Number(fx.amount) || 0) * 0.16) * 3) + 2;
+      return sum;
+    }, 0);
+    const effectiveTextStyle = rawTextStyle ? applyEffectSetToTextStyle(rawTextStyle, effectSetName, projectEffectSets) : null;
+    const effectiveShapeStyle = rawShapeStyle;
     const clipFrameStyle = !effectiveTextStyle && !effectiveShapeStyle ? normalizeFrameStyle(clip.frameStyle) : null;
+    if (clipFrameStyle && rasterEffectTypes.has("shadow")) {
+      clipFrameStyle.shadowBlur = 0;
+      clipFrameStyle.shadowOffsetX = 0;
+      clipFrameStyle.shadowOffsetY = 0;
+    }
     if (!asset && !effectiveTextStyle && !effectiveShapeStyle) {
       lastDrawBounds = false;
       return;
@@ -4565,14 +8021,18 @@ function renderStageFrameImpl({
       lastDrawBounds = false;
       return;
     }
+    let morphLayers = null;
+    if (morphPair) {
+      morphLayers = [morphLayerFor(clip, morphPair.assetA, currentTime), morphLayerFor(clip, morphPair.assetB, currentTime)];
+    }
     const {
       transform,
       elapsed,
       clipProgress,
       inRaw,
       inEase,
-      drawW,
-      drawH,
+      drawW: assetDrawW,
+      drawH: assetDrawH,
       tx,
       ty,
       sc,
@@ -4591,10 +8051,13 @@ function renderStageFrameImpl({
       currentTime,
       width: stageW,
       height: stageH,
-      audioLevel: fastMode ? 0 : audioLevel
+      audioLevel: fastMode ? 0 : audioLevel,
+      beatCtx
     });
+    const drawW = morphLayers ? Math.max(morphLayers[0].dw, morphLayers[1].dw) : assetDrawW;
+    const drawH = morphLayers ? Math.max(morphLayers[0].dh, morphLayers[1].dh) : assetDrawH;
     ctx2.save();
-    ctx2.globalCompositeOperation = fastMode ? "source-over" : clip.blendMode || "source-over";
+    ctx2.globalCompositeOperation = clip.blendMode || "source-over";
     let effectiveRgbSplit = 0;
     let effectiveGlitch = 0;
     let effectiveWaveDistort = 0;
@@ -4603,14 +8066,24 @@ function renderStageFrameImpl({
     let effectiveSilhouetteStrength = 0;
     let baseFilterStr = "";
     let filterPadStage = 0;
+    let fxPixelFilters = null;
     if (!fastMode) {
-      const flt = evaluateClipFilters(clip, currentTime);
+      const flt = { ...evaluateClipFilters(clip, currentTime) };
+      if (rasterEffects.length > 0) {
+        for (const type of rasterEffectTypes) {
+          if (type === "blur") flt.blur = 0;
+          else if (type === "silhouette") flt.silhouetteStrength = 0;
+          else if (PIXEL_FILTER_KEYS.includes(type)) delete flt[type];
+        }
+      }
       const brightness = flt.brightness + reactGlow * energy * 55;
       const contrast = flt.contrast;
       const saturate = flt.saturate;
       const hue = flt.hue;
       const blur = flt.blur;
       filterPadStage = Math.max(0, blur) * 3 + 2;
+      const usePixelPath = hasPixelFilters(flt) || blur > 0.05 && !canvasBlurFilterSupported(createScratchCanvas);
+      if (usePixelPath) fxPixelFilters = flt;
       effectiveRgbSplit = Math.min(35, flt.rgbSplit + reactGlitch * energy * 18);
       effectiveGlitch = Math.min(100, flt.glitch + reactGlitch * energy * 85);
       effectiveWaveDistort = Math.max(0, Math.min(100, flt.waveDistort || 0));
@@ -4618,8 +8091,9 @@ function renderStageFrameImpl({
       effectiveSilhouetteColor = flt.silhouetteColor || "#000000";
       effectiveSilhouetteStrength = Math.max(0, Math.min(100, flt.silhouetteStrength || 0));
       const parts = [];
-      if (Math.abs(brightness - 100) > 0.5 || Math.abs(contrast - 100) > 0.5 || Math.abs(saturate - 100) > 0.5 || Math.abs(hue) > 0.5 || blur > 0.05) {
-        parts.push(`brightness(${brightness.toFixed(1)}%) contrast(${contrast.toFixed(1)}%) saturate(${saturate.toFixed(1)}%) hue-rotate(${hue.toFixed(1)}deg) blur(${blur.toFixed(1)}px)`);
+      const blurInString = blur > 0.05 && !usePixelPath;
+      if (Math.abs(brightness - 100) > 0.5 || Math.abs(contrast - 100) > 0.5 || Math.abs(saturate - 100) > 0.5 || Math.abs(hue) > 0.5 || blurInString) {
+        parts.push(`brightness(${brightness.toFixed(1)}%) contrast(${contrast.toFixed(1)}%) saturate(${saturate.toFixed(1)}%) hue-rotate(${hue.toFixed(1)}deg) blur(${blurInString ? blur.toFixed(1) : "0"}px)`);
       }
       if (effectiveRgbSplit > 0.4) {
         filterPadStage += effectiveRgbSplit + 2;
@@ -4689,6 +8163,16 @@ function renderStageFrameImpl({
         );
       }
       ctx2.scale(sc * scX * (transform.flipX ? -1 : 1), sc * scY * (transform.flipY ? -1 : 1));
+      if (jellyEffects.length > 0) {
+        let jx = 1;
+        let jy = 1;
+        for (const fx of jellyEffects) {
+          const js = computeJellyWobbleScale(fx, elapsed, beatCtx.bpm);
+          jx *= js.scaleX;
+          jy *= js.scaleY;
+        }
+        ctx2.scale(jx, jy);
+      }
       if (Math.abs(pivotOffX) > 0.1 || Math.abs(pivotOffY) > 0.1) {
         ctx2.translate(-pivotOffX, -pivotOffY);
       }
@@ -4768,6 +8252,7 @@ function renderStageFrameImpl({
       for (const fd of jointFades) fd.local = Cinv ? affMul(Cinv, fd.dev) : null;
       jointContentScale = Math.max(Math.hypot(C.a, C.b), Math.hypot(C.c, C.d));
     }
+    let rasterSourceCanvas = null;
     const drawClipContentRaw = (targetCtx, targetW, targetH) => {
       if (effectiveTextStyle) {
         const hasMarquee = Math.abs(Number(effectiveTextStyle.marqueeSpeed || 0)) >= 0.5;
@@ -4777,7 +8262,7 @@ function renderStageFrameImpl({
           const tSig = `${stepBucket}|${textAnim}|${animSpeed}|${JSON.stringify(effectiveTextStyle)}`;
           let tEntry = clipTextBitmapCache.get(clip);
           if (!tEntry || tEntry.sig !== tSig || tEntry.canvas.width !== targetW || tEntry.canvas.height !== targetH) {
-            const tc = tEntry?.canvas || createScratchCanvas();
+            const tc = tEntry?.canvas || takeSpareCanvas();
             if (tEntry) untrackTextBitmapCacheEntry(tEntry);
             tc.width = targetW;
             tc.height = targetH;
@@ -4821,10 +8306,42 @@ function renderStageFrameImpl({
         if (stageCanvas) {
           targetCtx.drawImage(stageCanvas, -targetW / 2, -targetH / 2, targetW, targetH);
         }
+      } else if (morphLayers) {
+        const kx = targetW / drawW;
+        const ky = targetH / drawH;
+        let dev = 1;
+        if (typeof targetCtx.getTransform === "function") {
+          const mt = targetCtx.getTransform();
+          dev = Math.max(Math.hypot(mt.a, mt.b), Math.hypot(mt.c, mt.d)) || 1;
+        }
+        const out = renderMorph({
+          layerA: morphLayers[0],
+          layerB: morphLayers[1],
+          m: morphPair.m,
+          w: morphPair.w,
+          parent: morphPair.parent,
+          pxPerUnit: dev * kx
+        });
+        if (out) {
+          const prevSmoothing = targetCtx.imageSmoothingEnabled;
+          const prevQuality = targetCtx.imageSmoothingQuality;
+          targetCtx.imageSmoothingEnabled = true;
+          try {
+            targetCtx.imageSmoothingQuality = "high";
+          } catch (_) {
+          }
+          targetCtx.drawImage(out.canvas, (out.x + pivotOffX) * kx, (out.y + pivotOffY) * ky, out.w * kx, out.h * ky);
+          targetCtx.imageSmoothingEnabled = prevSmoothing;
+          try {
+            targetCtx.imageSmoothingQuality = prevQuality;
+          } catch (_) {
+          }
+        }
       } else {
         const baseFrame = asset?.isVideo ? getVideoAssetFrameAt(asset, clip, elapsed, clipProgress) : asset.canvas;
         const activeKeys = evaluateClipColorKeys(clip, currentTime);
-        const drawable = baseFrame ? getColorKeyedCanvas(baseFrame, activeKeys) : null;
+        const drawable = baseFrame ? asset?.isVideo ? getColorKeyedCanvas(baseFrame, activeKeys) : getClipImageDrawable(baseFrame, activeKeys, clip) : null;
+        rasterSourceCanvas = drawable || baseFrame || null;
         if (drawable) {
           if (asset?.isVideo) {
             targetCtx.drawImage(drawable, -targetW / 2, -targetH / 2, targetW, targetH);
@@ -4834,7 +8351,7 @@ function renderStageFrameImpl({
         }
       }
     };
-    const drawClipContentTo = jointFades.length === 0 ? drawClipContentRaw : (targetCtx, targetW, targetH) => {
+    const drawClipContentJoint = jointFades.length === 0 ? drawClipContentRaw : (targetCtx, targetW, targetH) => {
       const k = Math.max(1, Math.min(3, (jointContentScale || 1) * 2)) * Math.max(1, targetW / Math.max(1, drawW));
       const sw = Math.max(1, Math.min(4096, Math.ceil(targetW * k)));
       const sh = Math.max(1, Math.min(4096, Math.ceil(targetH * (sw / targetW))));
@@ -4851,6 +8368,82 @@ function renderStageFrameImpl({
       eraseJointFades(fctx, base, jointFades);
       fctx.setTransform(1, 0, 0, 1, 0, 0);
       targetCtx.drawImage(fc, -targetW / 2, -targetH / 2, targetW, targetH);
+    };
+    const drawClipContentFx = !fxPixelFilters ? drawClipContentJoint : (targetCtx, targetW, targetH) => {
+      const sw = Math.max(1, Math.min(4096, Math.round(targetW)));
+      const sh = Math.max(1, Math.min(4096, Math.round(targetH)));
+      const srcC = getFxScratch("content", sw, sh);
+      const sctx = srcC.getContext("2d");
+      resetFxCtx(sctx, sw, sh);
+      sctx.save();
+      sctx.translate(sw / 2, sh / 2);
+      drawClipContentJoint(sctx, targetW, targetH);
+      sctx.restore();
+      const fx = renderClipFxCanvas(srcC, fxPixelFilters, Math.floor(currentTime * EXPORT_FPS));
+      if (fx.glowCanvas && fx.glowStrength > 0) {
+        targetCtx.save();
+        targetCtx.globalCompositeOperation = "screen";
+        targetCtx.globalAlpha = Math.min(1, fx.glowStrength);
+        targetCtx.drawImage(fx.glowCanvas, -targetW / 2 - fx.pad, -targetH / 2 - fx.pad, fx.glowCanvas.width, fx.glowCanvas.height);
+        targetCtx.restore();
+      }
+      targetCtx.drawImage(fx.canvas, -targetW / 2 - fx.pad, -targetH / 2 - fx.pad, fx.canvas.width, fx.canvas.height);
+    };
+    const drawClipContentRaster = rasterEffects.length === 0 ? drawClipContentFx : (targetCtx, targetW, targetH) => {
+      const sw = Math.max(1, Math.min(4096, Math.round(targetW)));
+      const sh = Math.max(1, Math.min(4096, Math.round(targetH)));
+      const srcC = getFxScratch("effectContent", sw, sh);
+      const sctx = srcC.getContext("2d");
+      resetFxCtx(sctx, sw, sh);
+      sctx.save();
+      sctx.translate(sw / 2, sh / 2);
+      drawClipContentFx(sctx, targetW, targetH);
+      sctx.restore();
+      const chainFrame = Math.floor(Math.max(0, elapsed) * EXPORT_FPS);
+      const fx = getCachedRasterEffectChain(
+        rasterSourceCanvas,
+        srcC,
+        rasterEffects,
+        chainFrame,
+        chainFrame / EXPORT_FPS
+      );
+      targetCtx.drawImage(
+        fx.canvas,
+        -targetW / 2 - fx.padX,
+        -targetH / 2 - fx.padY,
+        fx.canvas.width,
+        fx.canvas.height
+      );
+    };
+    const drawClipContentTo = textWaveEffects.length === 0 ? drawClipContentRaster : (targetCtx, targetW, targetH) => {
+      const sw = Math.max(1, Math.min(4096, Math.round(targetW)));
+      const sh = Math.max(1, Math.min(4096, Math.round(targetH)));
+      let srcC = getFxScratch("effectContent", sw, sh);
+      const sctx = srcC.getContext("2d");
+      resetFxCtx(sctx, sw, sh);
+      sctx.save();
+      sctx.translate(sw / 2, sh / 2);
+      drawClipContentRaster(sctx, targetW, targetH);
+      sctx.restore();
+      const chainFrame = Math.floor(Math.max(0, elapsed) * EXPORT_FPS);
+      const waveElapsed = chainFrame / EXPORT_FPS;
+      textWaveEffects.forEach((fx, idx) => {
+        const isLast = idx === textWaveEffects.length - 1;
+        const dstC = isLast ? null : getFxScratch("aux", sw, sh);
+        const dctx = isLast ? targetCtx : dstC.getContext("2d");
+        if (!isLast) resetFxCtx(dctx, sw, sh);
+        const sliceH = Math.max(4, Math.ceil(sh / 160));
+        for (let y = 0; y < sh; y += sliceH) {
+          const h = Math.min(sliceH, sh - y);
+          const offset = computeWaveOffset(fx, y + h / 2 - sh / 2, waveElapsed);
+          if (isLast) {
+            dctx.drawImage(srcC, 0, y, sw, h, -targetW / 2 + offset, -targetH / 2 + y, targetW, h);
+          } else {
+            dctx.drawImage(srcC, 0, y, sw, h, offset, y, sw, h);
+          }
+        }
+        if (!isLast) srcC = dstC;
+      });
     };
     {
       const textNeedsFull = effectiveTextStyle ? !(Math.abs(Number(effectiveTextStyle.marqueeSpeed || 0)) < 0.5 && (textAnim === "none" || textAnim === "typewriter" || textAnim === "karaoke" || textAnim === "trackingIn")) : false;
@@ -4873,7 +8466,7 @@ function renderStageFrameImpl({
         }
         const dev = Math.max(Math.hypot(shadowBaseT ? shadowBaseT.a : 1, shadowBaseT ? shadowBaseT.b : 0), 1e-6);
         const framePadStage = clipFrameStyle ? Math.ceil(Math.max(0, clipFrameStyle.shadowBlur) * 1.6) + Math.max(Math.abs(clipFrameStyle.shadowOffsetX), Math.abs(clipFrameStyle.shadowOffsetY)) + Math.max(0, clipFrameStyle.borderWidth) : 0;
-        const pad = (4 + (!isExport ? 24 : 0)) * Math.max(dev, 0.25) + filterPadStage * Math.max(dev, 1) + framePadStage * Math.max(dev, 1) + 2;
+        const pad = (4 + (!isExport ? 24 : 0)) * Math.max(dev, 0.25) + filterPadStage * Math.max(dev, 1) + framePadStage * Math.max(dev, 1) + rasterPadEstimate * Math.max(dev, 1) + 2;
         const cw = ctx2.canvas ? ctx2.canvas.width : 0;
         const ch = ctx2.canvas ? ctx2.canvas.height : 0;
         lastDrawBounds = srRect(x0 - pad, y0 - pad, x1 + pad, y1 + pad, cw, ch) || false;
@@ -4883,7 +8476,16 @@ function renderStageFrameImpl({
       ctx2.save();
       applyClipMaskPath(ctx2, drawW, drawH, effectiveMask);
     }
+    const wipeActive = isWipeTransition(clip.transitionIn) && inRaw < 1;
+    if (wipeActive) {
+      ctx2.save();
+      applyWipeClipPath(ctx2, drawW, drawH, clip.transitionIn, inEase);
+    }
     const frameRadius = clipFrameStyle ? Math.max(0, Math.min(clipFrameStyle.borderRadius, drawW / 2, drawH / 2)) : 0;
+    const clipBackdropBlur = !fastMode ? normalizeBackdropBlur(clip.backdropBlur) : null;
+    if (clipBackdropBlur) {
+      drawBackdropBlur(ctx2, drawW, drawH, clipBackdropBlur, frameRadius);
+    }
     if (clipFrameStyle) {
       drawFrameStyleShadow(ctx2, drawW, drawH, clipFrameStyle);
       if (frameRadius > 0) {
@@ -4895,14 +8497,17 @@ function renderStageFrameImpl({
     const needsSilhouette = !fastMode && effectiveSilhouetteStrength > 0.5;
     const needsWave = !fastMode && effectiveWaveDistort > 0.5;
     if (!fastMode && (effectiveGlitch > 1 || needsSilhouette || needsWave)) {
-      const scratch = needsSilhouette ? getSilhouetteScratchCanvas(drawW, drawH) : getGlitchScratchCanvas(drawW, drawH);
+      const scratchPad = rasterEffects.length > 0 ? rasterPadEstimate : 0;
+      const scratchW = drawW + scratchPad * 2;
+      const scratchH = drawH + scratchPad * 2;
+      const scratch = needsSilhouette ? getSilhouetteScratchCanvas(scratchW, scratchH) : getGlitchScratchCanvas(scratchW, scratchH);
       const sCtx = scratch.getContext("2d");
       sCtx.globalCompositeOperation = "source-over";
       sCtx.globalAlpha = 1;
       sCtx.clearRect(0, 0, scratch.width, scratch.height);
       sCtx.save();
       sCtx.translate(scratch.width / 2, scratch.height / 2);
-      drawClipContentTo(sCtx, scratch.width, scratch.height);
+      drawClipContentTo(sCtx, drawW, drawH);
       sCtx.restore();
       if (needsSilhouette) {
         sCtx.save();
@@ -4913,7 +8518,7 @@ function renderStageFrameImpl({
         sCtx.restore();
       }
       if (needsWave && effectiveGlitch > 1) {
-        const waveBuf = getSilhouetteScratchCanvas(drawW, drawH);
+        const waveBuf = getSilhouetteScratchCanvas(scratchW, scratchH);
         if (waveBuf !== scratch) {
           const wCtx = waveBuf.getContext("2d");
           wCtx.clearRect(0, 0, waveBuf.width, waveBuf.height);
@@ -4921,21 +8526,24 @@ function renderStageFrameImpl({
           wCtx.translate(waveBuf.width / 2, waveBuf.height / 2);
           drawWaveDistort(wCtx, scratch, waveBuf.width, waveBuf.height, effectiveWaveDistort, effectiveWaveFreq, currentTime);
           wCtx.restore();
-          drawSlicedGlitch(ctx2, waveBuf, drawW, drawH, effectiveGlitch, currentTime);
+          drawSlicedGlitch(ctx2, waveBuf, scratchW, scratchH, effectiveGlitch, currentTime);
         } else {
-          drawWaveDistort(ctx2, scratch, drawW, drawH, effectiveWaveDistort, effectiveWaveFreq, currentTime);
+          drawWaveDistort(ctx2, scratch, scratchW, scratchH, effectiveWaveDistort, effectiveWaveFreq, currentTime);
         }
       } else if (needsWave) {
-        drawWaveDistort(ctx2, scratch, drawW, drawH, effectiveWaveDistort, effectiveWaveFreq, currentTime);
+        drawWaveDistort(ctx2, scratch, scratchW, scratchH, effectiveWaveDistort, effectiveWaveFreq, currentTime);
       } else if (effectiveGlitch > 1) {
-        drawSlicedGlitch(ctx2, scratch, drawW, drawH, effectiveGlitch, currentTime);
+        drawSlicedGlitch(ctx2, scratch, scratchW, scratchH, effectiveGlitch, currentTime);
       } else {
-        ctx2.drawImage(scratch, -drawW / 2, -drawH / 2, drawW, drawH);
+        ctx2.drawImage(scratch, -scratchW / 2, -scratchH / 2, scratchW, scratchH);
       }
     } else {
       drawClipContentTo(ctx2, drawW, drawH);
     }
     if (clipFrameStyle && frameRadius > 0) {
+      ctx2.restore();
+    }
+    if (wipeActive) {
       ctx2.restore();
     }
     if (hasMask) {
@@ -5226,7 +8834,7 @@ function renderStageFrameImpl({
       }
       lctx.filter = "none";
       lctx.globalAlpha = 1;
-      lctx.globalCompositeOperation = fastMode ? "source-over" : clip.blendMode || "source-over";
+      lctx.globalCompositeOperation = clip.blendMode || "source-over";
       srDraw(lctx, shadowLayer.part, pr);
       lctx.restore();
       D.layer = srUnion(D.layer, pr);
@@ -5418,13 +9026,20 @@ self.onmessage = (e) => {
       }
       st = {
         clips: m.clips,
+        exportSession: createExportRenderSession(m.clips),
         deckMap: rehydrateDeck(m.deck, new Set(m.keyedAssetIds || [])),
         width: m.width,
         height: m.height,
         mutedLanes: m.mutedLanes,
         soloLanes: m.soloLanes,
         soloGroupIds: m.soloGroupIds,
-        bgConfig: m.bgConfig
+        bgConfig: m.bgConfig,
+        bpm: m.bpm ?? null,
+        // v8.1.6: beatMod 用
+        beatOffset: m.beatOffset ?? null,
+        // v8.1.6: beatMod 用
+        effectSets: m.effectSets ?? null
+        // v8.1.7: エフェクトセット
       };
       canvas = new OffscreenCanvas(m.width, m.height);
       ctx = canvas.getContext("2d", { alpha: false });
@@ -5442,6 +9057,7 @@ self.onmessage = (e) => {
         height: st.height,
         currentTime: m.t,
         clips: st.clips,
+        exportSession: st.exportSession,
         deckMap: st.deckMap,
         mutedLanes: st.mutedLanes,
         soloLanes: st.soloLanes,
@@ -5452,6 +9068,12 @@ self.onmessage = (e) => {
         bgConfig: st.bgConfig,
         audioLevel: m.energy,
         vocalAudioLevel: m.vocal,
+        bpm: st.bpm,
+        // v8.1.6: beatMod 用
+        beatOffset: st.beatOffset,
+        // v8.1.6: beatMod 用
+        effectSets: st.effectSets,
+        // v8.1.7: エフェクトセット
         isExport: true
       });
       const bmp = canvas.transferToImageBitmap();

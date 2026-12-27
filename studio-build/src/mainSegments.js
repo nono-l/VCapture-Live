@@ -512,6 +512,18 @@ export const WHOLE_TRACK_EXPORT_MAX_PCM_BYTES = 256 * 1024 * 1024;
  */
 export const WHOLE_TRACK_PLAYBACK_MAX_PCM_BYTES = 128 * 1024 * 1024;
 
+/**
+ * v8.1.12: 再生開始時に、区間ではなく全体を先にデコードするか。
+ * 最初に要る区間の長さが全体の 1/1.5 以上なら、区間で始めても待ち時間は
+ * ほとんど縮まらず、PCM だけが「区間＋全体」の二重になる。
+ */
+export const WHOLE_FIRST_MAX_RATIO = 1.5;
+export function shouldDecodeWholeFirst(segmentSec, totalSec) {
+  const seg = Number(segmentSec) || 0;
+  const total = Number(totalSec) || 0;
+  return seg > 0 && total > 0 && total <= seg * WHOLE_FIRST_MAX_RATIO;
+}
+
 /** Decoded-PCM size estimate at the (maximum) context rate, bytes. */
 export function estimateWholeTrackPcmBytes(durationSec, channels = 2, decodeRate = 48000) {
   return Math.ceil((Number(durationSec) || 0) * decodeRate * Math.max(1, channels) * 4);

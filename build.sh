@@ -25,13 +25,15 @@ java -jar "$o/ecj.jar" -1.8 -g -encoding UTF-8 -proc:none -bootclasspath "$andro
 "$bt/d8" --release --min-api 29 --lib "$android" --output "$o/dex" "$o/compiled.jar" "$o/uvc/classes.jar"
 cp "$o/dex/"*.dex "$o/package"
 cp -r "$o/uvc/jni" "$o/package/lib"
+cp -r "$m/jniLibs/." "$o/package/lib/"
 (cd "$o/package" && zip -q -r ../unsigned.apk classes*.dex lib)
 "$bt/zipalign" -f -P 16 4 "$o/unsigned.apk" "$o/aligned.apk"
+if [[ "${1:-}" == "--unsigned" ]]; then echo "Unsigned: build/aligned.apk"; exit 0; fi
 # No automatic replacement key. Refuse to publish under a different certificate.
 ks="${VCAPTURE_KEYSTORE:?Set VCAPTURE_KEYSTORE (absolute path to the private PKCS12 file)}"
 pass="${VCAPTURE_PASS_FILE:?Set VCAPTURE_PASS_FILE (absolute path to its password file)}"
 cert=$(keytool -exportcert -alias vcapture -keystore "$ks" -storepass:file "$pass" | sha256sum | cut -d' ' -f1)
 [ "$cert" = "$(cat signing.sha256)" ] || { echo "V Capture Live 署名証明書が一致しません" >&2; exit 1; }
-apk="$o/VCapture-v0.8.6.apk"
+apk="$o/VCapture-v0.8.15.apk"
 "$bt/apksigner" sign --ks "$ks" --ks-key-alias vcapture --ks-pass file:"$pass" --out "$apk" "$o/aligned.apk"
 "$bt/apksigner" verify --verbose --print-certs "$apk"

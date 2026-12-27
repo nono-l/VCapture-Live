@@ -1,0 +1,7 @@
+build/uvc.aar: OK
+build/ecj.jar: OK
+Unsigned: build/aligned.apk
+arm64-v8a 15 entry points, 22 callback signatures, UVC + 3 mirror libraries OK
+armeabi-v7a 15 entry points, 22 callback signatures, UVC + 3 mirror libraries OK
+x86_64 15 entry points, 22 callback signatures, UVC + 3 mirror libraries OK
+PASS Wi-Fi and multicast permissions, GPL notice

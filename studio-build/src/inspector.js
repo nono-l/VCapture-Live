@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import htm from 'htm';
-import { Icons } from './icons.js?ver=8.1.1';
-import { guardDelete, DeleteModeSwitch } from './deleteGuard.js?ver=8.1.1';
+import { Icons } from './icons.js?ver=8.2.0';
+import { guardDelete, DeleteModeSwitch } from './deleteGuard.js?ver=8.2.0';
 import {
   LANE_NAMES,
   LANE_COLORS,
@@ -21,23 +21,34 @@ import {
   normalizeRigLight,
   normalizeFrameStyle,
   FRAME_STYLE_DEFAULTS,
+  normalizeBackdropBlur,
+  normalizePosterizeFps,
+  normalizeBeatMod,
   STAGE_PRESETS,
-} from './renderer.js?ver=8.1.1';
-import { quantizeTime } from './audio.js?ver=8.1.1';
-import { normalizeMidiSettings, midiGroupLabels } from './midiMain.js?ver=8.1.1';
+} from './renderer.js?ver=8.2.0';
+import { quantizeTime, normalizeComputedTextStyle } from './audio.js?ver=8.2.0';
+import {
+  listEffectSetNames,
+  normalizeEffectSets,
+  normalizeEffectSetName,
+  resolveEffectSet,
+} from './effectSets.js?ver=8.2.0';
+import { SwapMorphPanel } from './swapMorphPanel.js?ver=8.2.0';
+import { DyePanel } from './dyePanel.js?ver=8.2.0';
+import { normalizeMidiSettings, midiGroupLabels } from './midiMain.js?ver=8.2.0';
 import {
   PAD_GRID_PROGRESSIVE_THRESHOLD,
   padGridInitialWindow,
   padGridWindowForVisible,
   padGridWindowNeedsShift,
   padGridIndexMounted,
-} from './padGridWindow.js?ver=8.1.1';
+} from './padGridWindow.js?ver=8.2.0';
 import {
   computeExportPlan,
   computeAnimatedImagePlan,
   ANIMATED_IMAGE_FORMATS,
   detectNativeWebpEncodeSupport,
-} from './exporter.js?ver=8.1.1';
+} from './exporter.js?ver=8.2.0';
 
 const html = htm.bind(React.createElement);
 
@@ -87,6 +98,8 @@ export function InspectorDeck({
   selectedClip,
   selectedClipIds,
   groupNames = {},
+  effectSets = {},
+  onUpdateEffectSets,
   assetGroups = [],
   onRenameGroup,
   onOpenModularModal,
@@ -111,6 +124,7 @@ export function InspectorDeck({
   currentZIndex,
   currentZMode,
   onSetZIndex,
+  onSpreadDye, // v8.2.0
   onSetZMode,
   onBringToFront,
   onSendToBack,
@@ -204,6 +218,9 @@ export function InspectorDeck({
   const [draftFontSize, setDraftFontSize] = useState(88);
   const [draftExtrudeDepth, setDraftExtrudeDepth] = useState(10);
   const [draftVertical, setDraftVertical] = useState(false);
+  // v8.1.7: 新規テキスト用エフェクトセット名の下書き。
+  const [draftEffectSet, setDraftEffectSet] = useState('');
+  const [effectSetsJsonError, setEffectSetsJsonError] = useState('');
   const [draftTextAnim, setDraftTextAnim] = useState('popChars');
   const [draftAnimSpeed, setDraftAnimSpeed] = useState(1);
 
@@ -402,6 +419,7 @@ export function InspectorDeck({
       setDraftFontSize(selectedTextStyle.fontSize || 88);
       setDraftExtrudeDepth(selectedTextStyle.extrudeDepth ?? 10);
       setDraftVertical(Boolean(selectedTextStyle.vertical));
+      setDraftEffectSet(normalizeEffectSetName(selectedClip?.effectSet));
       setDraftTextAnim(selectedClip?.textAnim || 'none');
       setDraftAnimSpeed(selectedClip?.animSpeed || 1);
     }
@@ -427,10 +445,10 @@ export function InspectorDeck({
   const handleTextFieldChange = (patch) => {
     if (isEditingExistingText) {
       updateSelectedClip({
-        textStyle: {
-          ...selectedTextStyle,
-          ...patch,
-        },
+        textStyle: normalizeComputedTextStyle(
+          { ...selectedTextStyle, ...patch },
+          { hasEffectSet: Boolean(normalizeEffectSetName(selectedClip?.effectSet)) }
+        ),
       });
     } else {
       if (patch.text !== undefined) setDraftText(patch.text);
@@ -442,6 +460,104 @@ export function InspectorDeck({
       if (patch.vertical !== undefined) setDraftVertical(patch.vertical);
       if (patch.extrudeDepth !== undefined) setDraftExtrudeDepth(patch.extrudeDepth);
     }
+  };
+
+  const selectedClipKind = selectedTextStyle
+    ? 'text'
+    : selectedShapeStyle || selectedAsset?.mediaType === 'midi' || selectedAsset?.isAudio
+    ? null
+    : selectedAsset?.isVideo || selectedAsset?.mediaType === 'video'
+    ? 'video'
+    : selectedAsset
+    ? 'image'
+    : null;
+
+  const handleEffectSetChange = (name) => {
+    const clean = normalizeEffectSetName(name);
+    if (isEditingExistingText || selectedClip) {
+      const patch = { effectSet: clean || null };
+      if (selectedTextStyle) {
+        patch.textStyle = normalizeComputedTextStyle(selectedTextStyle, {
+          hasEffectSet: Boolean(clean),
+        });
+      }
+      updateSelectedClip(patch);
+    }
+    setDraftEffectSet(clean);
+  };
+
+  const renderEffectSetPicker = ({ value, kind, onChange, showJsonEditor = false }) => {
+    const clean = normalizeEffectSetName(value);
+    const names = listEffectSetNames(effectSets);
+    const known = names.some((n) => n.name === clean);
+    const resolved = clean ? resolveEffectSet(clean, effectSets, kind) : null;
+    return html`
+      <div className="bg-zinc-950 p-2 rounded border border-rose-800/50 space-y-1.5">
+        <div className="text-[10px] font-bold text-rose-300">エフェクトセット</div>
+        <select
+          value=${clean}
+          onChange=${(e) => onChange(e.target.value)}
+          className="w-full px-1.5 py-1 rounded bg-zinc-900 border border-zinc-700 text-[11px]"
+        >
+          <option value="">なし（通常描画）</option>
+          ${clean && !known && html`<option value=${clean}>${clean}（見つかりません）</option>`}
+          ${names.map(
+            (n) => html`
+              <option key=${n.name} value=${n.name}>
+                ${n.name}（${n.source === 'project' ? 'プロジェクト' : '組み込み'}）
+              </option>
+            `
+          )}
+        </select>
+        ${clean && resolved && !resolved.found && html`
+          <div className="text-[9px] text-amber-300 leading-snug">
+            セットが見つからないため、セットなしで描画されます
+          </div>
+        `}
+        ${resolved?.inapplicable?.length > 0 && html`
+          <div className="text-[9px] text-amber-300 leading-snug">
+            このクリップ種別に合わないエフェクトは飛ばされます:
+            ${resolved.inapplicable.map((fx) => fx.type).join(', ')}
+          </div>
+        `}
+        <div className="text-[9px] text-zinc-500 leading-snug">
+          名前付きの順序付きエフェクト列を1属性で適用します。プロジェクト定義は同名の組み込みより優先されます
+        </div>
+        ${showJsonEditor && html`
+          <details className="pt-1">
+            <summary className="text-[10px] text-zinc-300 cursor-pointer">プロジェクト定義をJSONで編集</summary>
+            <textarea
+              key=${JSON.stringify(effectSets || {})}
+              id="effect-sets-json"
+              defaultValue=${JSON.stringify(effectSets || {}, null, 2)}
+              rows=${8}
+              className="w-full mt-1 px-1.5 py-1 rounded bg-zinc-900 border border-zinc-700 text-[10px] font-mono"
+            ></textarea>
+            ${effectSetsJsonError && html`
+              <div className="text-[9px] text-amber-300 leading-snug">${effectSetsJsonError}</div>
+            `}
+            <button
+              type="button"
+              onClick=${() => {
+                const el = document.getElementById('effect-sets-json');
+                try {
+                  const parsed = JSON.parse(el?.value || '{}');
+                  const warnings = [];
+                  const normalized = normalizeEffectSets(parsed, warnings);
+                  onUpdateEffectSets?.(normalized);
+                  setEffectSetsJsonError(warnings.join(' / '));
+                } catch (err) {
+                  setEffectSetsJsonError(`JSONエラー: ${err.message}`);
+                }
+              }}
+              className="mt-1 px-2 py-1 rounded bg-rose-700 hover:bg-rose-600 text-white text-[10px] font-bold"
+            >
+              プロジェクト定義を適用
+            </button>
+          </details>
+        `}
+      </div>
+    `;
   };
 
   const handleTextAnimChange = (animId) => {
@@ -1137,6 +1253,8 @@ export function InspectorDeck({
                   onClick=${() =>
                     onCreateTextAsset?.({
                       ...activeTextStyle,
+                      effectSet: isEditingExistingText ? selectedClip?.effectSet : draftEffectSet,
+                      effectSets,
                     })
                   }
                   className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] font-semibold text-zinc-200"
@@ -1148,6 +1266,7 @@ export function InspectorDeck({
                   onClick=${() =>
                     onAddTextClipToTimeline?.({
                       textStyle: { ...activeTextStyle },
+                      effectSet: isEditingExistingText ? selectedClip?.effectSet : draftEffectSet,
                       textAnim: activeTextAnim,
                       animSpeed: activeAnimSpeed,
                     })
@@ -1305,11 +1424,12 @@ export function InspectorDeck({
                 <input
                   type="range"
                   min=${0}
-                  max=${16}
+                  max=${48}
                   step=${0.5}
                   value=${Number(activeTextStyle.strokeWidth ?? 0)}
+                  disabled=${Boolean(normalizeEffectSetName(isEditingExistingText ? selectedClip?.effectSet : draftEffectSet))}
                   onChange=${(e) => handleTextFieldChange({ strokeWidth: Number(e.target.value) })}
-                  className="w-full accent-amber-500"
+                  className="w-full accent-amber-500 disabled:opacity-40"
                 />
               </label>
             </div>
@@ -1422,6 +1542,54 @@ export function InspectorDeck({
                 />
               </label>
             `}
+
+            <!-- v8.1.6 Text Hard Shadow -->
+            <div className="bg-zinc-950 p-2 rounded border border-zinc-800 space-y-1.5">
+              <div className="text-[10px] font-bold text-zinc-300">ハードシャドウ（ぼかしなしのオフセット影）</div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block">
+                  <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                    <span>影のずれ X</span>
+                    <span className="font-mono">${Math.round(Number(activeTextStyle.shadowOffsetX ?? 0) || 0)}px</span>
+                  </div>
+                  <input type="range" min=${-256} max=${256} step=${1} disabled=${Boolean(normalizeEffectSetName(isEditingExistingText ? selectedClip?.effectSet : draftEffectSet))} value=${Math.round(Number(activeTextStyle.shadowOffsetX ?? 0) || 0)} onChange=${(e) => handleTextFieldChange({ shadowOffsetX: Number(e.target.value) })} className="w-full accent-zinc-400" />
+                </label>
+                <label className="block">
+                  <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                    <span>影のずれ Y</span>
+                    <span className="font-mono">${Math.round(Number(activeTextStyle.shadowOffsetY ?? 0) || 0)}px</span>
+                  </div>
+                  <input type="range" min=${-256} max=${256} step=${1} disabled=${Boolean(normalizeEffectSetName(isEditingExistingText ? selectedClip?.effectSet : draftEffectSet))} value=${Math.round(Number(activeTextStyle.shadowOffsetY ?? 0) || 0)} onChange=${(e) => handleTextFieldChange({ shadowOffsetY: Number(e.target.value) })} className="w-full accent-zinc-400" />
+                </label>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] text-zinc-400">影の色:</span>
+                <input
+                  type="color"
+                  disabled=${Boolean(normalizeEffectSetName(isEditingExistingText ? selectedClip?.effectSet : draftEffectSet))}
+                  value=${/^#[0-9a-fA-F]{6}$/.test(String(activeTextStyle.shadowColor || '')) ? activeTextStyle.shadowColor : '#000000'}
+                  onChange=${(e) => handleTextFieldChange({ shadowColor: e.target.value })}
+                  className="w-6 h-6 rounded bg-zinc-900 border border-zinc-700 cursor-pointer"
+                />
+                <span className="text-[9px] text-zinc-500">ずれが両方0でオフになります</span>
+              </div>
+            </div>
+
+
+            <!-- v8.1.7 Effect Sets -->
+            ${renderEffectSetPicker({
+              value: isEditingExistingText ? selectedClip?.effectSet : draftEffectSet,
+              kind: 'text',
+              onChange: handleEffectSetChange,
+            })}
+            <label className="block bg-zinc-950 p-2 rounded border border-zinc-800">
+              <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                <span>字間 (letterSpacing)</span>
+                <span className="font-mono">${Math.round(Number(activeTextStyle.letterSpacing ?? 0) || 0)}px</span>
+              </div>
+              <input type="range" min=${-20} max=${60} step=${1} disabled=${Boolean(normalizeEffectSetName(isEditingExistingText ? selectedClip?.effectSet : draftEffectSet))} value=${Math.round(Number(activeTextStyle.letterSpacing ?? 0) || 0)} onChange=${(e) => handleTextFieldChange({ letterSpacing: Number(e.target.value) })} className="w-full accent-rose-400 disabled:opacity-40" />
+              <div className="text-[9px] text-zinc-500">エフェクトセット適用中はセット側の字間が優先されます。縁取り太さは上の枠線太さ（最大48px）です</div>
+            </label>
 
             ${isEditingExistingText && renderZIndexBar(true)}
 
@@ -2572,7 +2740,9 @@ export function InspectorDeck({
                                   key=${`${sw.time}-${idx}`}
                                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-fuchsia-950/70 border border-fuchsia-700/60 text-[9px] font-mono text-fuchsia-200"
                                 >
-                                  <span>+${sw.time.toFixed(2)}s: ${deckMap?.[sw.assetId]?.name || sw.assetId}</span>
+                                  <button type="button" onClick=${() => setCurrentTime?.(selectedClip.startTime + sw.time)} title="この切替の時刻へ移動" className="bg-transparent border-0 p-0 text-left text-[9px] font-mono text-fuchsia-200 hover:text-white">
+                                    ${`${sw.morph === 0 && selectedClip.swapMorph?.enabled ? '✂ ' : ''}+${sw.time.toFixed(2)}s: ${deckMap?.[sw.assetId]?.name || sw.assetId}${sw.morphTo < 1 ? ` ${Math.round(sw.morphTo * 100)}%` : ''}`}
+                                  </button>
                                   <button
                                     type="button"
                                     onClick=${guardDelete(() => {
@@ -2589,6 +2759,15 @@ export function InspectorDeck({
                             </div>
                           `}
                         </div>
+
+                        <!-- v8.1.13: 切り替えを変形でつなぐ -->
+                        <${SwapMorphPanel}
+                          clip=${selectedClip}
+                          clips=${clips}
+                          deckMap=${deckMap}
+                          currentTime=${currentTime}
+                          updateClip=${updateSelectedClip}
+                        />
 
                         <!-- Auto Blink -->
                         <div className="p-2 rounded bg-zinc-900/80 border border-zinc-800 space-y-1.5">
@@ -2878,6 +3057,24 @@ export function InspectorDeck({
               ? html`<p className="text-zinc-400 py-4 text-center">タイムライン上のクリップを選択してください</p>`
               : html`
                   ${renderZIndexBar(true)}
+                  ${selectedClipKind && renderEffectSetPicker({
+                    value: selectedClip.effectSet,
+                    kind: selectedClipKind,
+                    onChange: handleEffectSetChange,
+                    showJsonEditor: true,
+                  })}
+                  ${selectedClipKind === 'image' && html`
+                    <${DyePanel}
+                      key=${`dye-${selectedClip.id}`}
+                      clip=${selectedClip}
+                      asset=${deckMap?.[selectedClip.assetId]}
+                      deckMap=${deckMap}
+                      currentTime=${currentTime}
+                      updateClip=${updateSelectedClip}
+                      selectedCount=${(selectedClipIds || []).length}
+                      onSpread=${onSpreadDye}
+                    />
+                  `}
                   ${(selectedAsset?.isVideo || selectedAsset?.isAudio) && html`
                     <div className="bg-zinc-950 p-2 rounded-lg border border-emerald-600/50 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3081,7 +3278,7 @@ export function InspectorDeck({
                         <div className="flex items-center gap-1.5">
                           <span className="text-[10px] text-zinc-400">背景:</span>
                           ${[
-                            { id: 'night', label: '夜空 (端末内)' },
+                            { id: 'night', label: '夜空' },
                             { id: 'none', label: 'なし' },
                           ].map((b) => html`
                             <button
@@ -3823,6 +4020,178 @@ export function InspectorDeck({
                       />
                     </label>
                   </div>
+
+                  <!-- v8.1.3 Pixel Filters (Safari-safe, KF Interpolated) -->
+                  <div className="bg-zinc-950 p-2 rounded border border-amber-700/50 space-y-1.5">
+                    <div className="text-[10px] font-bold text-amber-300">ピクセルフィルター（KF補間対応・iPhoneでも有効）</div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="bg-zinc-900 p-1.5 rounded border border-zinc-800">
+                        <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                          <span>グレースケール</span>
+                          <span>${Math.round(filters.grayscale || 0)}%</span>
+                        </div>
+                        <input type="range" min=${0} max=${100} step=${1} value=${Math.round(filters.grayscale || 0)} onChange=${(e) => updateFilter('grayscale', Number(e.target.value))} className="w-full accent-amber-500" />
+                      </label>
+                      <label className="bg-zinc-900 p-1.5 rounded border border-zinc-800">
+                        <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                          <span>セピア</span>
+                          <span>${Math.round(filters.sepia || 0)}%</span>
+                        </div>
+                        <input type="range" min=${0} max=${100} step=${1} value=${Math.round(filters.sepia || 0)} onChange=${(e) => updateFilter('sepia', Number(e.target.value))} className="w-full accent-amber-500" />
+                      </label>
+                      <label className="bg-zinc-900 p-1.5 rounded border border-zinc-800">
+                        <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                          <span>色反転</span>
+                          <span>${Math.round(filters.invert || 0)}%</span>
+                        </div>
+                        <input type="range" min=${0} max=${100} step=${1} value=${Math.round(filters.invert || 0)} onChange=${(e) => updateFilter('invert', Number(e.target.value))} className="w-full accent-amber-500" />
+                      </label>
+                      <label className="bg-zinc-900 p-1.5 rounded border border-zinc-800">
+                        <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                          <span>色温度</span>
+                          <span>${Math.round(filters.temperature || 0)}</span>
+                        </div>
+                        <input type="range" min=${-100} max=${100} step=${1} value=${Math.round(filters.temperature || 0)} onChange=${(e) => updateFilter('temperature', Number(e.target.value))} className="w-full accent-amber-500" />
+                      </label>
+                      <label className="bg-zinc-900 p-1.5 rounded border border-zinc-800">
+                        <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                          <span>ビネット（周辺減光）</span>
+                          <span>${Math.round(filters.vignette || 0)}%</span>
+                        </div>
+                        <input type="range" min=${0} max=${100} step=${1} value=${Math.round(filters.vignette || 0)} onChange=${(e) => updateFilter('vignette', Number(e.target.value))} className="w-full accent-amber-500" />
+                      </label>
+                      <label className="bg-zinc-900 p-1.5 rounded border border-zinc-800">
+                        <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                          <span>モザイク</span>
+                          <span>${Math.round(filters.pixelate || 0)}px</span>
+                        </div>
+                        <input type="range" min=${0} max=${40} step=${1} value=${Math.round(filters.pixelate || 0)} onChange=${(e) => updateFilter('pixelate', Number(e.target.value))} className="w-full accent-amber-500" />
+                      </label>
+                      <label className="bg-zinc-900 p-1.5 rounded border border-zinc-800">
+                        <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                          <span>発光（グロー）</span>
+                          <span>${Math.round(filters.glow || 0)}%</span>
+                        </div>
+                        <input type="range" min=${0} max=${100} step=${1} value=${Math.round(filters.glow || 0)} onChange=${(e) => updateFilter('glow', Number(e.target.value))} className="w-full accent-amber-500" />
+                      </label>
+                      <label className="bg-zinc-900 p-1.5 rounded border border-zinc-800">
+                        <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                          <span>階調（ポスタリゼーション）</span>
+                          <span>${(filters.posterize || 0) >= 2 ? `${Math.round(filters.posterize)}階調` : 'オフ'}</span>
+                        </div>
+                        <input type="range" min=${0} max=${16} step=${1} value=${Math.round(filters.posterize || 0)} onChange=${(e) => updateFilter('posterize', Number(e.target.value))} className="w-full accent-amber-500" />
+                      </label>
+                      <label className="bg-zinc-900 p-1.5 rounded border border-zinc-800">
+                        <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                          <span>フィルムグレイン</span>
+                          <span>${Math.round(filters.grain || 0)}%</span>
+                        </div>
+                        <input type="range" min=${0} max=${100} step=${1} value=${Math.round(filters.grain || 0)} onChange=${(e) => updateFilter('grain', Number(e.target.value))} className="w-full accent-amber-500" />
+                      </label>
+                    </div>
+                  </div>
+
+                  <!-- v8.1.3 Frosted Glass (backdropBlur) -->
+                  ${(() => {
+                    const bb = normalizeBackdropBlur(selectedClip.backdropBlur) || { px: 0, tint: 40 };
+                    const setBb = (patch) => updateSelectedClip({ backdropBlur: { ...bb, ...patch } });
+                    return html`
+                      <div className="bg-zinc-950 p-2 rounded border border-sky-700/50 space-y-1.5">
+                        <div className="text-[10px] font-bold text-sky-300">すりガラス（背景ぼかし）</div>
+                        <label className="block">
+                          <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                            <span>背景のぼかし</span>
+                            <span className="font-mono text-sky-300">${Number(bb.px).toFixed(1)}px</span>
+                          </div>
+                          <input type="range" min=${0} max=${40} step=${0.5} value=${bb.px} onChange=${(e) => setBb({ px: Number(e.target.value) })} className="w-full accent-sky-500" />
+                        </label>
+                        <label className="block">
+                          <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                            <span>乳白ティント</span>
+                            <span className="font-mono text-sky-300">${Math.round(bb.tint)}%</span>
+                          </div>
+                          <input type="range" min=${0} max=${100} step=${1} value=${bb.tint} onChange=${(e) => setBb({ tint: Number(e.target.value) })} className="w-full accent-sky-500" />
+                        </label>
+                        <div className="text-[9px] text-zinc-500 leading-snug">クリップの背後に映っているものをぼかして、すりガラス風のパネルにします</div>
+                      </div>
+                    `;
+                  })()}
+
+                  <!-- v8.1.6 Posterize Time (posterizeFps) -->
+                  ${(() => {
+                    const pf = normalizePosterizeFps(selectedClip.posterizeFps);
+                    return html`
+                      <div className="bg-zinc-950 p-2 rounded border border-zinc-700/60 space-y-1.5">
+                        <div className="text-[10px] font-bold text-zinc-200">コマ落とし（ポスタリゼーション・タイム）</div>
+                        <div className="flex flex-wrap gap-1">
+                          ${[null, 8, 12, 15, 24, 30].map((v) => html`
+                            <button
+                              key=${String(v)}
+                              onClick=${() => updateSelectedClip({ posterizeFps: v })}
+                              className=${`px-2 py-1 rounded border text-[10px] ${
+                                pf === v
+                                  ? 'bg-zinc-100 text-zinc-900 border-zinc-100 font-bold'
+                                  : 'bg-zinc-900 border-zinc-700 text-zinc-300 hover:bg-zinc-800'
+                              }`}
+                            >
+                              ${v === null ? 'オフ' : `${v}fps`}
+                            </button>
+                          `)}
+                        </div>
+                        <div className="text-[9px] text-zinc-500 leading-snug">動きと入り演出を階段状に止めて、コマ落としの質感にします</div>
+                      </div>
+                    `;
+                  })()}
+
+                  <!-- v8.1.6 Beat Modifier (beatMod) -->
+                  ${(() => {
+                    const bm = normalizeBeatMod(selectedClip.beatMod);
+                    const setBm = (patch) => updateSelectedClip({ beatMod: normalizeBeatMod({ ...(bm || { type: 'bounce' }), ...patch }) });
+                    const amountMin = bm?.type === 'spin' ? -720 : 0;
+                    const amountMax = bm?.type === 'bounce' ? 400 : bm?.type === 'spin' ? 720 : 200;
+                    return html`
+                      <div className="bg-zinc-950 p-2 rounded border border-rose-800/50 space-y-1.5">
+                        <div className="text-[10px] font-bold text-rose-300">拍連動（BPM同期）</div>
+                        <div className="flex flex-wrap gap-1">
+                          ${[
+                            { id: null, label: 'オフ' },
+                            { id: 'bounce', label: 'バウンス' },
+                            { id: 'pulse', label: 'パルス' },
+                            { id: 'spin', label: 'スピン' },
+                          ].map((o) => html`
+                            <button
+                              key=${String(o.id)}
+                              onClick=${() => (o.id === null ? updateSelectedClip({ beatMod: null }) : setBm({ type: o.id }))}
+                              className=${`px-2 py-1 rounded border text-[10px] ${
+                                (bm?.type || null) === o.id
+                                  ? 'bg-rose-500/30 border-rose-400 text-rose-100 font-bold'
+                                  : 'bg-zinc-900 border-zinc-700 text-zinc-300 hover:bg-zinc-800'
+                              }`}
+                            >
+                              ${o.label}
+                            </button>
+                          `)}
+                        </div>
+                        ${bm ? html`
+                          <label className="block">
+                            <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                              <span>${bm.type === 'bounce' ? '跳ね幅 (px)' : bm.type === 'pulse' ? '拡縮量 (%)' : '回転量 (度/拍)'}</span>
+                              <span className="font-mono text-rose-300">${bm.amount}</span>
+                            </div>
+                            <input type="range" min=${amountMin} max=${amountMax} step=${1} value=${bm.amount} onChange=${(e) => setBm({ amount: Number(e.target.value) })} className="w-full accent-rose-500" />
+                          </label>
+                          <label className="block">
+                            <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                              <span>周期（拍）</span>
+                              <span className="font-mono text-rose-300">${bm.perBeat}</span>
+                            </div>
+                            <input type="range" min=${1} max=${8} step=${1} value=${bm.perBeat} onChange=${(e) => setBm({ perBeat: Number(e.target.value) })} className="w-full accent-rose-500" />
+                          </label>
+                        ` : ''}
+                        <div className="text-[9px] text-zinc-500 leading-snug">プロジェクトのBPMと拍オフセットに同期してクリップを揺らします</div>
+                      </div>
+                    `;
+                  })()}
 
                   <div className="grid grid-cols-2 gap-2">
                     <label className="bg-zinc-950 p-1.5 rounded border border-zinc-800">

@@ -1,10 +1,10 @@
 import React, { useRef, useEffect, useState } from 'react';
 import htm from 'htm';
-import { Icons } from './icons.js?ver=8.1.1';
-import { STAGE_WIDTH, STAGE_HEIGHT, renderStageFrame } from './renderer.js?ver=8.1.1';
-import { getAudioEnergyAtTime } from './audio.js?ver=8.1.1';
-import { playheadBus } from './playheadBus.js?ver=8.1.1';
-import { usePreviewSettings, useCanvasRenderSize, resolvePreviewShadow, reportPreviewFrameMs } from './appSettings.js?ver=8.1.1';
+import { Icons } from './icons.js?ver=8.2.0';
+import { STAGE_WIDTH, STAGE_HEIGHT, renderStageFrame } from './renderer.js?ver=8.2.0';
+import { getAudioEnergyAtTime } from './audio.js?ver=8.2.0';
+import { playheadBus } from './playheadBus.js?ver=8.2.0';
+import { usePreviewSettings, useCanvasRenderSize, resolvePreviewShadow, reportPreviewFrameMs } from './appSettings.js?ver=8.2.0';
 
 const html = htm.bind(React.createElement);
 

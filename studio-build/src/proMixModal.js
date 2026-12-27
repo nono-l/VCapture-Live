@@ -1,14 +1,15 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import htm from 'htm';
 import JSZip from 'jszip';
-import { Icons } from './icons.js?ver=8.1.1';
-import { guardDelete } from './deleteGuard.js?ver=8.1.1';
-import { buildSectionsFromCutPoints, normalizePitchEdits } from './vocalSections.js?ver=8.1.1';
-import { VocalPitchPanel } from './vocalPitch.js?ver=8.1.1';
+import { Icons } from './icons.js?ver=8.2.0';
+import { guardDelete } from './deleteGuard.js?ver=8.2.0';
+import { buildSectionsFromCutPoints, normalizePitchEdits } from './vocalSections.js?ver=8.2.0';
+import { VocalPitchPanel } from './vocalPitch.js?ver=8.2.0';
 export { buildSectionsFromCutPoints };
-import { extractPeaks, audioBufferToWavBlob, ensureMainAudioBuffer, decodeMainSegmentWindow } from './audio.js?ver=8.1.1';
-import { getMainSegments } from './mainSegments.js?ver=8.1.1';
-import { encodeAudioBufferToM4aBlob } from './exporter.js?ver=8.1.1';
+import { extractPeaks, audioBufferToWavBlob, ensureMainAudioBuffer, decodeMainSegmentWindow } from './audio.js?ver=8.2.0';
+import { ensureAudioContextRunning } from './audioSession.js?ver=8.2.0';
+import { getMainSegments } from './mainSegments.js?ver=8.2.0';
+import { encodeAudioBufferToM4aBlob } from './exporter.js?ver=8.2.0';
 import {
   DEFAULT_CLEAN_CONFIG,
   cleanVocalAudioBuffer,
@@ -18,7 +19,7 @@ import {
   buildSectionCentsCurve,
   buildVocalEffectChain,
   buildBgmVocalCancelChain,
-} from './vocalMix.js?ver=8.1.1';
+} from './vocalMix.js?ver=8.2.0';
 
 const html = htm.bind(React.createElement);
 
@@ -227,9 +228,8 @@ export function ProMixModal({
     if (!actxRef.current) {
       actxRef.current = new (window.AudioContext || window.webkitAudioContext)();
     }
-    if (actxRef.current.state === 'suspended') {
-      await actxRef.current.resume();
-    }
+    // v8.1.13: 着信後の 'interrupted' でも resume し、宣言も置き直す。
+    await ensureAudioContextRunning(actxRef.current);
     return actxRef.current;
   };
 

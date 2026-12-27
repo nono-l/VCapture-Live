@@ -1,0 +1,2 @@
+PASS built-in default, custom hub, deduplication, persistence, removal, URL and origin checks
+PASS catalog entries 1, explicit selection, sample ZIP bytes, revoked and stale tokens

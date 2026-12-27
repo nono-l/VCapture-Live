@@ -13,7 +13,8 @@ import {
   normalizeAutoEyeSaccade,
   normalizeMask,
   normalizeRigLight,
-} from './renderer.js?ver=8.1.1';
+} from './renderer.js?ver=8.2.0';
+import { registerCanvasSource } from './canvasGuard.js?ver=8.2.0';
 
 const PSD_BLEND_MAP = {
   normal: 'source-over',
@@ -255,6 +256,7 @@ export async function importPsdAsRig(
     rctx.drawImage(item.canvas, 0, 0, outW, outH);
 
     const blob = await canvasToPngBlob(resized);
+    if (blob) await registerCanvasSource(resized, blob, outW, outH); // v8.1.12
     const assetId = `psd-${ts}-${i + 1}`;
     const displayName = item.name;
     const deckAsset = {

@@ -2,7 +2,7 @@
  * v6.18.15: 動画書き出しのフレームを並列で描くワーカー（exportParallel.js から起動）。
  * メインスレッドと同じ renderer.js の renderStageFrame で描き、ImageBitmap にして返す。
  */
-import { renderStageFrame, setStageSize } from './renderer.js?ver=8.1.1';
+import { createExportRenderSession, renderStageFrame, setStageSize } from './renderer.js?ver=8.2.0';
 
 let st = null;
 let canvas = null;
@@ -38,6 +38,7 @@ self.onmessage = (e) => {
       }
       st = {
         clips: m.clips,
+        exportSession: createExportRenderSession(m.clips),
         deckMap: rehydrateDeck(m.deck, new Set(m.keyedAssetIds || [])),
         width: m.width,
         height: m.height,
@@ -45,6 +46,9 @@ self.onmessage = (e) => {
         soloLanes: m.soloLanes,
         soloGroupIds: m.soloGroupIds,
         bgConfig: m.bgConfig,
+        bpm: m.bpm ?? null, // v8.1.6: beatMod 用
+        beatOffset: m.beatOffset ?? null, // v8.1.6: beatMod 用
+        effectSets: m.effectSets ?? null, // v8.1.7: エフェクトセット
       };
       canvas = new OffscreenCanvas(m.width, m.height);
       ctx = canvas.getContext('2d', { alpha: false });
@@ -62,6 +66,7 @@ self.onmessage = (e) => {
         height: st.height,
         currentTime: m.t,
         clips: st.clips,
+        exportSession: st.exportSession,
         deckMap: st.deckMap,
         mutedLanes: st.mutedLanes,
         soloLanes: st.soloLanes,
@@ -72,6 +77,9 @@ self.onmessage = (e) => {
         bgConfig: st.bgConfig,
         audioLevel: m.energy,
         vocalAudioLevel: m.vocal,
+        bpm: st.bpm, // v8.1.6: beatMod 用
+        beatOffset: st.beatOffset, // v8.1.6: beatMod 用
+        effectSets: st.effectSets, // v8.1.7: エフェクトセット
         isExport: true,
       });
       const bmp = canvas.transferToImageBitmap();

@@ -6,10 +6,10 @@
  */
 import React, { useState, useEffect, useRef } from 'react';
 import htm from 'htm';
-import { Icons } from './icons.js?ver=8.1.1';
-import { ExportProgressBox } from './exportProgress.js?ver=8.1.1';
-import { APP_VERSION } from './releaseNotes.js?ver=8.1.1';
-import { shadowBlurBackend } from './glBlur.js?ver=8.1.1';
+import { Icons } from './icons.js?ver=8.2.0';
+import { ExportProgressBox } from './exportProgress.js?ver=8.2.0';
+import { APP_VERSION } from './releaseNotes.js?ver=8.2.0';
+import { shadowBlurBackend } from './glBlur.js?ver=8.2.0';
 
 let blurBackendCache = '';
 function blurBackendNow() {

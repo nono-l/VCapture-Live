@@ -2,7 +2,8 @@ import {
   extractPeaks,
   peakSamplesForDuration,
   audioBufferToWavBlob,
-  renderTextThumbnailCanvas,
+  createTextDeckItem,
+  isTextCardItem,
   createLightweightThumbUrl,
   createLazyAudioClipAsset,
   ensureAudioBlob,
@@ -10,17 +11,20 @@ import {
   createLazyMainAudioData,
   createSegmentedMainAudioData,
   normalizeMainProvenance,
-} from './audio.js?ver=8.1.1';
-import { createMainSegment, getMainSegments } from './mainSegments.js?ver=8.1.1';
+} from './audio.js?ver=8.2.0';
+import { registerCanvasSource, reusableSourceBlob, encodeCanvasPng } from './canvasGuard.js?ver=8.2.0';
+import { createMainSegment, getMainSegments } from './mainSegments.js?ver=8.2.0';
 import {
   createMidiMainAudioData,
   createMidiStageAsset,
   parseMidiSong,
   normalizeMidiSettings,
-} from './midiMain.js?ver=8.1.1';
-import { createZipEntryStore, extractZipEntryBytes, crc32OfBuffer } from './zipEntries.js?ver=8.1.1';
-import { normalizeStills } from './stillsModel.js?ver=8.1.1';
-import { normalizeReferences } from './referencesModel.js?ver=8.1.1';
+} from './midiMain.js?ver=8.2.0';
+import { createZipEntryStore, extractZipEntryBytes, crc32OfBuffer } from './zipEntries.js?ver=8.2.0';
+import { normalizeStills } from './stillsModel.js?ver=8.2.0';
+import { normalizeReferences } from './referencesModel.js?ver=8.2.0';
+import { normalizeEffectSets } from './effectSets.js?ver=8.2.0';
+import { sanitizeFileNameBase } from './projectSplit.js?ver=8.2.0';
 
 const DB_NAME = 'vermilion_studio_autosave_v1';
 const DB_VERSION = 1;
@@ -634,20 +638,8 @@ function audioMimeFromName(name) {
   return (m && AUDIO_MIME_BY_EXT[m[1].toLowerCase()]) || 'audio/wav';
 }
 
-function canvasToPngBlob(canvas) {
-  return new Promise((resolve, reject) => {
-    if (!canvas || typeof canvas.toBlob !== 'function') {
-      reject(new Error('Invalid canvas'));
-      return;
-    }
-    canvas.toBlob((blob) => {
-      if (blob) resolve(blob);
-      else reject(new Error('PNG変換に失敗しました'));
-    }, 'image/png');
-  });
-}
-
 async function blobToImageDeckAsset(blob, { id, name, isText = false, textStyle = null }, maxDim = 1280) {
+  if (isTextCardItem({ isText, textStyle })) return createTextDeckItem({ id, name, textStyle }); // v8.1.12
   const bitmap = await createImageBitmap(blob);
   const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
   const w = Math.max(1, Math.round(bitmap.width * scale));
@@ -656,6 +648,9 @@ async function blobToImageDeckAsset(blob, { id, name, isText = false, textStyle 
   canvas.width = w;
   canvas.height = h;
   canvas.getContext('2d').drawImage(bitmap, 0, 0, w, h);
+  // v8.1.12: 寸法は close() の前に控える（close() の後は 0 になる）
+  const sourceDims = { width: bitmap.width, height: bitmap.height };
+  await registerCanvasSource(canvas, blob, sourceDims.width, sourceDims.height);
   bitmap.close();
   return {
     id,
@@ -669,7 +664,7 @@ async function blobToImageDeckAsset(blob, { id, name, isText = false, textStyle 
     // projectArchive.js) — lets the restore loop attach the stored
     // blob's size as the asset's entry-bytes hint when the canvas
     // is an unmodified decode of it.
-    __vsSourceDims: { width: bitmap.width, height: bitmap.height },
+    __vsSourceDims: sourceDims,
   };
 }
 
@@ -781,6 +776,9 @@ export async function saveAutoSaveSnapshot(state, { onSaveEvent } = {}) {
     bgConfig = { c1: '#09090b', c2: '#09090b' },
     exportConfig = {},
     groupNames = {},
+    effectSets = {},
+    fileNameBase = '',
+    loadedFileName = '', // v8.1.10: 状態の印に出す「開いたファイル」
     assetGroups = [],
     sceneGroups = [],
     stills = [],
@@ -1179,7 +1177,8 @@ export async function saveAutoSaveSnapshot(state, { onSaveEvent } = {}) {
         } else if (item.sourceBlob instanceof Blob) {
           blob = item.sourceBlob;
         } else if (item.canvas) {
-          blob = await canvasToPngBlob(item.canvas);
+          // v8.1.12: 中身が空になっていれば、元の画像から入れ直してから保存する
+          blob = (await encodeCanvasPng(item)).blob;
         }
         if (blob) {
           await idbPut(db, STORE_BLOBS, {
@@ -1367,6 +1366,9 @@ export async function saveAutoSaveSnapshot(state, { onSaveEvent } = {}) {
       bgConfig: { ...(bgConfig || { c1: '#09090b', c2: '#09090b' }) },
       exportConfig: { ...(exportConfig || {}) },
       groupNames: { ...(groupNames || {}) },
+      effectSets: normalizeEffectSets(effectSets),
+      fileNameBase: sanitizeFileNameBase(fileNameBase),
+      ...(loadedFileName ? { loadedFileName: String(loadedFileName).slice(0, 160) } : {}), // v8.1.10
       assetGroups: Array.isArray(assetGroups)
         ? assetGroups.map((g) => ({ ...g, assetIds: [...(g.assetIds || [])] }))
         : [],
@@ -1863,15 +1865,7 @@ export async function restoreAutoSaveSnapshot({ onProgress } = {}) {
       }
 
       if (meta.isText && meta.textStyle && !meta.blobKey) {
-        const canvas = renderTextThumbnailCanvas(meta.textStyle);
-        restoredDeck.push({
-          id: meta.id,
-          name: meta.name || meta.id,
-          isText: true,
-          textStyle: meta.textStyle,
-          canvas,
-          thumbUrl: canvas.toDataURL('image/png'),
-        });
+        restoredDeck.push(createTextDeckItem({ id: meta.id, name: meta.name || meta.id, textStyle: meta.textStyle }));
         continue;
       }
 
@@ -1948,6 +1942,7 @@ export async function restoreAutoSaveSnapshot({ onProgress } = {}) {
         // projectArchive's determination reads). A downscaled
         // canvas gets no hint and is determined by measurement.
         if (
+          reusableSourceBlob(item.canvas) && // v8.1.12: 保存で元のバイト列を使える PNG だけ
           item.__vsSourceDims &&
           item.__vsSourceDims.width === item.canvas.width &&
           item.__vsSourceDims.height === item.canvas.height
@@ -2010,6 +2005,9 @@ export async function restoreAutoSaveSnapshot({ onProgress } = {}) {
       bgConfig: snap.bgConfig || { c1: '#09090b', c2: '#09090b' },
       exportConfig: snap.exportConfig || {},
       groupNames: snap.groupNames || {},
+      effectSets: normalizeEffectSets(snap.effectSets || snap.textEffectSets),
+      fileNameBase: sanitizeFileNameBase(snap.fileNameBase),
+      loadedFileName: typeof snap.loadedFileName === 'string' ? snap.loadedFileName : '', // v8.1.10
       assetGroups: Array.isArray(snap.assetGroups) ? snap.assetGroups : [],
       sceneGroups: Array.isArray(snap.sceneGroups) ? snap.sceneGroups : [],
       stills: normalizeStills(snap.stills),

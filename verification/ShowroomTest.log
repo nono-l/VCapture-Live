@@ -1,0 +1,9 @@
+build/android-json.jar: OK
+----------
+1. WARNING in VCapture/app/src/main/java/online/vtuder/vcapture/ShowroomAccess.java (at line 51)
+	URL url=new URL(API+URLEncoder.encode(token,"UTF-8").replace("+","%20"));
+	            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+The constructor URL(String) is deprecated since version 20
+----------
+1 problem (1 warning)
+PASS OBS fresh lookup, both protocols, URL encoding, no redirect/cache, invalid key, malformed response, errors, timeout, cancel, redaction, vault

@@ -35,8 +35,8 @@ import {
   formatReferenceBytes,
   REFERENCE_MAX_COUNT,
   REFERENCE_MAX_TOTAL_BYTES,
-} from './referencesModel.js?ver=8.1.1';
-import { guardDelete, DeleteModeSwitch } from './deleteGuard.js?ver=8.1.1';
+} from './referencesModel.js?ver=8.2.0';
+import { guardDelete, DeleteModeSwitch } from './deleteGuard.js?ver=8.2.0';
 
 const html = htm.bind(React.createElement);
 

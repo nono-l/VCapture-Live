@@ -1,9 +1,12 @@
+import { SampleSources } from './sampleSources.js';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
 import htm from 'htm';
-import { Icons } from './icons.js?ver=8.1.1';
-import { DeleteGuardOverlay, guardDelete } from './deleteGuard.js?ver=8.1.1';
-import { SUPPORTED_LOCALES, TRANSLATION_FEEDBACK_DISCORD_URL, initLocale, setLocale, installAutoDomTranslator } from './i18n.js?ver=8.1.1';
+import { carrySwapsAtCut, clipUsesSwapMorph, getMorphCacheStats } from './assetMorph.js?ver=8.2.0';
+import { clipUsesDye, fitDyeToImage, getDyeCacheStats, mergeDye } from './partDye.js?ver=8.2.0';
+import { Icons } from './icons.js?ver=8.2.0';
+import { DeleteGuardOverlay, guardDelete } from './deleteGuard.js?ver=8.2.0';
+import { SUPPORTED_LOCALES, TRANSLATION_FEEDBACK_DISCORD_URL, initLocale, setLocale, installAutoDomTranslator, t as translateJa } from './i18n.js?ver=8.2.0';
 import {
   quantizeTime,
   extractPeaks,
@@ -35,7 +38,10 @@ import {
   repairDegenerateMainSegments,
   refreshMainAudioPeaks,
   evictMainSegmentBuffers,
-} from './audio.js?ver=8.1.1';
+  releaseMainSegmentBuffers,
+  getDeckItemCanvas,
+  clearTextCardCache,
+} from './audio.js?ver=8.2.0';
 import {
   createMainSegment,
   getMainSegments,
@@ -45,14 +51,15 @@ import {
   estimateSegmentDecodeMB,
   estimateWholeTrackPcmBytes,
   WHOLE_TRACK_PLAYBACK_MAX_PCM_BYTES,
+  shouldDecodeWholeFirst,
   segmentSchedPositionAt,
   planWholeTrackSwitch,
-} from './mainSegments.js?ver=8.1.1';
+} from './mainSegments.js?ver=8.2.0';
 import {
   detectMp3ConvertCandidate,
   detectSaveMp3Preflight,
   convertMainAudioToMp3,
-} from './mp3Convert.js?ver=8.1.1';
+} from './mp3Convert.js?ver=8.2.0';
 import {
   STAGE_WIDTH,
   STAGE_HEIGHT,
@@ -77,21 +84,27 @@ import {
   normalizeColorKeys,
   rgbToHex,
   sampleClipColorAtStagePoint,
+  clearRendererImageCaches,
+  prewarmMorphFields,
+  prewarmDyedImages, // v8.2.0
+  getDownscaleCacheStats,
+  getTextBitmapCacheStats,
   renderStageFrame,
-} from './renderer.js?ver=8.1.1';
-import { TimelinePanel } from './timeline.js?ver=8.1.1';
-import { playheadBus, PLAYBACK_UI_INTERVAL_MS, PLAYBACK_UI_INTERVAL_LIGHT_MS, createPlayRunGuard } from './playheadBus.js?ver=8.1.1';
-import { usePreviewSettings, createFrameGate, useCanvasRenderSize, appSettings, useAppSettings, resolvePreviewShadow, reportPreviewFrameMs } from './appSettings.js?ver=8.1.1';
-import { parseLyricsText } from './lyricsImport.js?ver=8.1.1';
-import { formatClock, ExportProgressOverlay } from './exportProgress.js?ver=8.1.1';
-import { InspectorDeck } from './inspector.js?ver=8.1.1';
+  setRenderEffectSets,
+} from './renderer.js?ver=8.2.0';
+import { TimelinePanel } from './timeline.js?ver=8.2.0';
+import { playheadBus, PLAYBACK_UI_INTERVAL_MS, PLAYBACK_UI_INTERVAL_LIGHT_MS, createPlayRunGuard } from './playheadBus.js?ver=8.2.0';
+import { usePreviewSettings, createFrameGate, useCanvasRenderSize, appSettings, useAppSettings, resolvePreviewShadow, reportPreviewFrameMs } from './appSettings.js?ver=8.2.0';
+import { parseLyricsText } from './lyricsImport.js?ver=8.2.0';
+import { formatClock, ExportProgressOverlay } from './exportProgress.js?ver=8.2.0';
+import { InspectorDeck } from './inspector.js?ver=8.2.0';
 import {
   createStageSizeConverter,
   countStageConvertTargets,
   isStageRootClip,
-} from './stageResize.js?ver=8.1.1';
-import { FloatingPreviewWindow } from './floatingPreview.js?ver=8.1.1';
-import { buildSectionsFromCutPoints } from './vocalSections.js?ver=8.1.1';
+} from './stageResize.js?ver=8.2.0';
+import { FloatingPreviewWindow } from './floatingPreview.js?ver=8.2.0';
+import { buildSectionsFromCutPoints } from './vocalSections.js?ver=8.2.0';
 import {
   createMidiMainAudioData,
   createMidiStageAsset,
@@ -106,10 +119,19 @@ import {
   registerMidiStageBackground,
   removeMidiBank,
   removeMidiStageBackground,
-} from './midiMain.js?ver=8.1.1';
-import { DEFAULT_VOCAL_MIX_CONFIG } from './vocalMix.js?ver=8.1.1';
-import { DEFAULT_INTRO_OUTRO_CONFIG } from './introOutro.js?ver=8.1.1';
-import { APP_VERSION, DISMISS_STORAGE_KEY, AI_FULL_SPEC_TEXT } from './releaseNotes.js?ver=8.1.1';
+} from './midiMain.js?ver=8.2.0';
+import { DEFAULT_VOCAL_MIX_CONFIG } from './vocalMix.js?ver=8.2.0';
+import { DEFAULT_INTRO_OUTRO_CONFIG } from './introOutro.js?ver=8.2.0';
+import { APP_VERSION, DISMISS_STORAGE_KEY, AI_FULL_SPEC_TEXT } from './releaseNotes.js?ver=8.2.0';
+import { buildAiStateMark, sanitizeLoadedFileName } from './aiStateMark.js?ver=8.2.0';
+import { defaultHubBase, fetchHubSamples, resolveSampleUrl, formatSampleSize, formatSampleUpdated } from './hubSamples.js?ver=8.2.0';
+import {
+  describeSplitPart,
+  validateSplitPartSet,
+  createSplitPartAccumulator,
+  accumulateSplitPart,
+  finalizeSplitPartMerge,
+} from './splitMerge.js?ver=8.2.0';
 import {
   getAutoSaveSummary,
   saveAutoSaveSnapshot,
@@ -117,7 +139,7 @@ import {
   clearAutoSaveSnapshot,
   carryPersistedKey,
   readAutoSaveBlobRecord,
-} from './autoSaveDb.js?ver=8.1.1';
+} from './autoSaveDb.js?ver=8.2.0';
 import {
   createLoadLogRecorder,
   shouldAutoRecordLoadLog,
@@ -131,10 +153,11 @@ import {
   createSentinelBadgeVisibility,
   applySentinelBadgeDom,
   formatSessionRecordLines,
-} from './loadLogStore.js?ver=8.1.1';
-import { createHeaderMenuController, applyHeaderMenuDom } from './headerUi.js?ver=8.1.1';
+} from './loadLogStore.js?ver=8.2.0';
+import { createHeaderMenuController, applyHeaderMenuDom } from './headerUi.js?ver=8.2.0';
 import {
   exportProjectZip,
+  setCanvasGuardEventSink,
   exportProjectRangeZip,
   importProjectZip,
   exportProjectJson,
@@ -160,8 +183,8 @@ import {
   exportProjectSplitZip,
   exportSplitAssetPacks,
   exportDiffPackZip,
-} from './projectArchive.js?ver=8.1.1';
-import { remapAppendedProject } from './projectRelay.js?ver=8.1.1';
+} from './projectArchive.js?ver=8.2.0';
+import { remapAppendedProject, collectTimelineAssetIds } from './projectRelay.js?ver=8.2.0';
 import {
   planTimeSplit,
   planAssetSplit,
@@ -170,26 +193,31 @@ import {
   buildAssetRequestPlan,
   collectUsageRanges,
   sanitizeSplitBaseName,
+  sanitizeFileNameBase,
+  projectSaveFileName,
+  seedFileNameBaseFromFileName,
   splitPartFileName,
   splitAssetPackFileName,
   createDebouncedCallback,
   formatBytesMB,
   SPLIT_TARGET_PRESETS_MB,
   SPLIT_DEFAULT_TARGET_MB,
-} from './projectSplit.js?ver=8.1.1';
-import { applyClipAssetSwap } from './clipAssetSwap.js?ver=8.1.1';
-import { collectStillAssetIds } from './stillsModel.js?ver=8.1.1';
+} from './projectSplit.js?ver=8.2.0';
+import { applyClipAssetSwap } from './clipAssetSwap.js?ver=8.2.0';
+import { repairBlankDeckImages, copyCanvasSource } from './canvasGuard.js?ver=8.2.0';
+import { ensureAudioContextRunning, resetPlaybackAudioSession } from './audioSession.js?ver=8.2.0';
+import { collectStillAssetIds } from './stillsModel.js?ver=8.2.0';
 import {
   mergeReferencesWithinLimit,
   referencesTotalBytes,
-} from './referencesModel.js?ver=8.1.1';
+} from './referencesModel.js?ver=8.2.0';
 import {
   isStreamInstallSupported,
   isStreamInstallFallback,
   streamInstallZipFromUrl,
   packageTypeFromInstalled,
   discardInstalledZip,
-} from './zipStreamInstall.js?ver=8.1.1';
+} from './zipStreamInstall.js?ver=8.2.0';
 
 const html = htm.bind(React.createElement);
 
@@ -250,22 +278,24 @@ function lazyModal(loader, exportName) {
   return LazyModal;
 }
 
-const TimingSyncModal = lazyModal(() => import('./timingModal.js?ver=8.1.1'), 'TimingSyncModal');
-const AiLoopModal = lazyModal(() => import('./aiLoopModal.js?ver=8.1.1'), 'AiLoopModal');
-const SpecHistoryModal = lazyModal(() => import('./specHistoryModal.js?ver=8.1.1'), 'SpecHistoryModal');
-const ModularProjectModal = lazyModal(() => import('./modularModal.js?ver=8.1.1'), 'ModularProjectModal');
-const RigAssemblyModal = lazyModal(() => import('./rigAssemblyModal.js?ver=8.1.1'), 'RigAssemblyModal');
-const AssetManagerModal = lazyModal(() => import('./assetManagerModal.js?ver=8.1.1'), 'AssetManagerModal');
-const VocalRecModal = lazyModal(() => import('./vocalRecModal.js?ver=8.1.1'), 'VocalRecModal');
-const AnimatedImageExportModal = lazyModal(() => import('./animatedImageModal.js?ver=8.1.1'), 'AnimatedImageExportModal');
-const ProExportModal = lazyModal(() => import('./proExportModal.js?ver=8.1.1'), 'ProExportModal');
-const ProMixModal = lazyModal(() => import('./proMixModal.js?ver=8.1.1'), 'ProMixModal');
-const AssetAddModal = lazyModal(() => import('./assetAddModal.js?ver=8.1.1'), 'AssetAddModal'); // v6.18.0
-const SettingsModal = lazyModal(() => import('./settingsModal.js?ver=8.1.1'), 'SettingsModal'); // v6.18.0
-const BenchmarkModal = lazyModal(() => import('./benchmarkModal.js?ver=8.1.1'), 'BenchmarkModal'); // v6.18.18
-const DebugModal = lazyModal(() => import('./debugModal.js?ver=8.1.1'), 'DebugModal'); // v6.18.33
-const StillImageModal = lazyModal(() => import('./stillImageModal.js?ver=8.1.1'), 'StillImageModal'); // v6.20.36
-const ReferencesModal = lazyModal(() => import('./referencesModal.js?ver=8.1.1'), 'ReferencesModal'); // v6.20.39
+const TimingSyncModal = lazyModal(() => import('./timingModal.js?ver=8.2.0'), 'TimingSyncModal');
+const AiLoopModal = lazyModal(() => import('./aiLoopModal.js?ver=8.2.0'), 'AiLoopModal');
+const SpecHistoryModal = lazyModal(() => import('./specHistoryModal.js?ver=8.2.0'), 'SpecHistoryModal');
+const ModularProjectModal = lazyModal(() => import('./modularModal.js?ver=8.2.0'), 'ModularProjectModal');
+const RigAssemblyModal = lazyModal(() => import('./rigAssemblyModal.js?ver=8.2.0'), 'RigAssemblyModal');
+const AssetManagerModal = lazyModal(() => import('./assetManagerModal.js?ver=8.2.0'), 'AssetManagerModal');
+const VocalRecModal = lazyModal(() => import('./vocalRecModal.js?ver=8.2.0'), 'VocalRecModal');
+const AnimatedImageExportModal = lazyModal(() => import('./animatedImageModal.js?ver=8.2.0'), 'AnimatedImageExportModal');
+const ProExportModal = lazyModal(() => import('./proExportModal.js?ver=8.2.0'), 'ProExportModal');
+const ProMixModal = lazyModal(() => import('./proMixModal.js?ver=8.2.0'), 'ProMixModal');
+const AssetAddModal = lazyModal(() => import('./assetAddModal.js?ver=8.2.0'), 'AssetAddModal'); // v6.18.0
+const SettingsModal = lazyModal(() => import('./settingsModal.js?ver=8.2.0'), 'SettingsModal'); // v6.18.0
+const BenchmarkModal = lazyModal(() => import('./benchmarkModal.js?ver=8.2.0'), 'BenchmarkModal'); // v6.18.18
+const DebugModal = lazyModal(() => import('./debugModal.js?ver=8.2.0'), 'DebugModal'); // v6.18.33
+const StillImageModal = lazyModal(() => import('./stillImageModal.js?ver=8.2.0'), 'StillImageModal'); // v6.20.36
+const ReferencesModal = lazyModal(() => import('./referencesModal.js?ver=8.2.0'), 'ReferencesModal'); // v6.20.39
+const EffectSetMakerModal = lazyModal(() => import('./effectSetMakerModal.js?ver=8.2.0'), 'EffectSetMakerModal'); // v8.1.9
+const CompareCanvasModal = lazyModal(() => import('./compareCanvasModal.js?ver=8.2.0'), 'CompareCanvasModal'); // v8.1.15
 
 function cloneClips(list) {
   return list.map((c) => ({
@@ -275,6 +305,7 @@ function cloneClips(list) {
     filters: c.filters ? { ...c.filters } : undefined,
     audioReactive: c.audioReactive ? { ...c.audioReactive } : undefined,
     assetSwaps: Array.isArray(c.assetSwaps) ? c.assetSwaps.map((s) => ({ ...s })) : undefined,
+    swapMorph: c.swapMorph ? { ...c.swapMorph } : undefined, // v8.1.13
     autoBlink: c.autoBlink ? { ...c.autoBlink } : undefined,
     autoLipSync: c.autoLipSync ? { ...c.autoLipSync } : undefined,
     springFollow: c.springFollow ? { ...c.springFollow } : undefined,
@@ -354,6 +385,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
   const [debugOpen, setDebugOpen] = useState(false); // v6.18.33: デバッグコマンド
   const [stillModalOpen, setStillModalOpen] = useState(false); // v6.20.36: サムネイル作成
   const [referencesModalOpen, setReferencesModalOpen] = useState(false); // v6.20.39: リファレンス
+  const [effectMakerOpen, setEffectMakerOpen] = useState(false); // v8.1.9: エフェクト制作
+  const [compareCanvasOpen, setCompareCanvasOpen] = useState(false); // v8.1.15: 比較キャンバス
   const [debugAutoPaste, setDebugAutoPaste] = useState(null); // { text, nonce }
   const appPrefs = useAppSettings();
   // v6.18.43: 画面が出たら起動画面を閉じる
@@ -366,7 +399,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
   // v6.18.33: デバッグモードの ON/OFF に合わせて、実験フラグの反映とログ記録を切り替える
   useEffect(() => {
     let alive = true;
-    import('./debugCommands.js?ver=8.1.1')
+    import('./debugCommands.js?ver=8.2.0')
       .then((m) => {
         if (!alive) return;
         m.applyDebugFlags(appPrefs.debugMode);
@@ -436,6 +469,10 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
   const loadMenuRef = useRef(null);
   const projectFileInputRef = useRef(null);
   const appendProjectInputRef = useRef(null); // v6.20.30: 続きの連結用プロジェクトZIP入力
+  const splitPartsInputRef = useRef(null); // v8.1.5: 分割ZIP一括オープン用（複数選択）
+  const splitOpenFilesRef = useRef(new Map()); // v8.1.5: パート番号 -> File（照合済み）
+  const splitOpenCancelRef = useRef(false); // v8.1.5: 一括オープンのキャンセル要求
+  const loadCancelHandlerRef = useRef(null); // v8.1.5: 読込オーバーレイのキャンセルボタンの受け口
   const audioFileInputRef = useRef(null);
   const audioAppendInputRef = useRef(null); // v6.20.27: 連結へのファイル追加用
   const imageFileInputRef = useRef(null);
@@ -447,6 +484,18 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
   const [midiBankStatus, setMidiBankStatus] = useState(null); // v8.1.1: { bank, bg }
   const [modularModalTab, setModularModalTab] = useState('assetGroups');
   const [groupNames, setGroupNames] = useState({});
+  // v8.1.7: プロジェクト定義テキストエフェクトセット（名前 -> 順序付き列）
+  const [effectSets, setEffectSets] = useState({});
+  // v8.1.8: 保存ファイル名のベース（空なら従来の vermilion_project_日時）。
+  // 保存メニューで見える形で編集でき、プロジェクトJSON・自動保存に残る。
+  const [fileNameBase, setFileNameBase] = useState('');
+  // v8.1.10: 最後に開いたプロジェクトのファイル名（AI確認用動画・引き継ぎテキストの「状態の印」に出す）
+  const [loadedFileName, setLoadedFileName] = useState('');
+  const effectSetsRef = useRef({});
+  useEffect(() => {
+    effectSetsRef.current = effectSets;
+    setRenderEffectSets(effectSets);
+  }, [effectSets]);
   const [assetGroups, setAssetGroups] = useState([]);
   const [sceneGroups, setSceneGroups] = useState([]);
   const [stills, setStills] = useState([]); // v6.20.36: 静止画（サムネイル／壁紙）
@@ -601,6 +650,13 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
   const [animExportModalState, setAnimExportModalState] = useState({ open: false, presetScope: null });
   const [proExportModalOpen, setProExportModalOpen] = useState(false);
   const [remoteZipPrompt, setRemoteZipPrompt] = useState(null);
+  // v8.1.4: 公式サンプル一覧モーダルの状態。null=閉 / {status:'loading'} /
+  // {status:'ready', samples} / {status:'empty'} / {status:'error', message}。
+  const [hubSamplesModal, setHubSamplesModal] = useState(null);
+  // v8.1.5: 分割ZIP一括オープンの照合結果モーダル。null=閉 /
+  // { plan } = validateSplitPartSet の結果（不足・混入がある時だけ出す）。
+  const [splitOpenConfirm, setSplitOpenConfirm] = useState(null);
+  const hubRequest = useRef(0);
   const remoteZipInitRef = useRef(false);
   const [debugLogs, setDebugLogs] = useState([]);
   const [debugLogOpen, setDebugLogOpen] = useState(false);
@@ -775,9 +831,15 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
   // back/forward cache (still alive), so only a non-persisted
   // pagehide counts as a normal end; a crash / jetsam kill fires
   // neither and leaves cleanEnd false.
+  // v8.1.12: 再生中は10秒ごとに「再生位置とメモリの使用量」を1行残す。落ちたときに、
+  // 何秒目で何がどれだけ載っていたかを次の起動の画面で確かめられるようにするため。
+  const playbackVitalsLineRef = useRef(null);
   useEffect(() => {
     const timer = setInterval(() => {
-      if (loadLogRecorderRef.current) loadLogRecorderRef.current.heartbeat();
+      if (!loadLogRecorderRef.current) return;
+      const line = playbackVitalsLineRef.current?.();
+      if (line) loadLogRecorderRef.current.line(line); // 生存時刻も一緒に更新される
+      else loadLogRecorderRef.current.heartbeat();
     }, LOAD_LOG_HEARTBEAT_MS);
     const onPageHide = (e) => {
       if (e && e.persisted) return;
@@ -971,9 +1033,13 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
     setMainAudioEventSink((text) => {
       loadLogLinesRef.current = [...loadLogLinesRef.current, text].slice(-50);
       if (loadLogRecorderRef.current) loadLogRecorderRef.current.line(text);
+      // v8.1.3: [音源] 行はバナー横「ログ」ボタン（デバッグログ）にも流す。
+      // v8.1.2 ではベイクの証拠がセンチネル側にしか残らず、利用者が自然に
+      // 開くログが空のまま固まる盲点があった。
+      pushDebugLog('info', text);
     });
     return () => setMainAudioEventSink(null);
-  }, []);
+  }, [pushDebugLog]);
   // v8.1.1: MIDI 音源バンク／ステージ背景は端末内登録 (midiBankStore)。
   // 状態はマウント時と設定を開くたびに読み直す。背景画は先読みを開始し、
   // 読み込めたらステージ描画側のリビジョンが進んで差し替わる。
@@ -1040,7 +1106,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         return new Uint8Array(await holder.blob.arrayBuffer());
       }
       if (holder.entryRef) {
-        const { extractZipEntryBytes } = await import('./zipEntries.js?ver=8.1.1');
+        const { extractZipEntryBytes } = await import('./zipEntries.js?ver=8.2.0');
         const raw = await extractZipEntryBytes(holder.entryRef);
         return raw ? new Uint8Array(raw) : null;
       }
@@ -1161,6 +1227,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       ['モジュラー', modularModalOpen],
       ['リグ組立', rigModalOpen],
       ['リファレンス', referencesModalOpen],
+      ['エフェクト制作', effectMakerOpen],
+      ['比較キャンバス', compareCanvasOpen],
       ['素材追加', assetAddOpen],
       ['設定', settingsOpen],
       ['仕様/履歴', specModalState.open],
@@ -1188,6 +1256,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
     modularModalOpen,
     rigModalOpen,
     referencesModalOpen,
+    effectMakerOpen,
+    compareCanvasOpen,
     assetAddOpen,
     settingsOpen,
     specModalState.open,
@@ -1372,6 +1442,55 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
   const fullscreenContainerRef = useRef(null);
   const timelineRef = useRef(null);
   const audioCtxRef = useRef(null);
+  // v8.1.13: 着信などで AudioContext が 'interrupted' になったことを
+  // 覚えておく。次の再生開始で「音を鳴らすタブだ」という宣言
+  // (navigator.audioSession.type) だけをリセットし、状態名によらず
+  // resume する。プロジェクト・再生位置には触らない。
+  const audioInterruptedRef = useRef(false);
+  const ensureMainAudioContextRunning = async (reason) => {
+    if (!audioCtxRef.current) {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      audioCtxRef.current = ctx;
+      try {
+        ctx.addEventListener?.('statechange', () => {
+          appendPlaybackLogLine(`[音源] AudioContext state=${ctx.state}`);
+          if (ctx.state === 'interrupted') audioInterruptedRef.current = true;
+        });
+      } catch (_) {}
+    }
+    const wasInterrupted = audioInterruptedRef.current;
+    const result = await ensureAudioContextRunning(audioCtxRef.current, {
+      interrupted: wasInterrupted,
+    });
+    if (result.after === 'running') audioInterruptedRef.current = false;
+    if (wasInterrupted || result.before !== 'running' || result.session.changed || result.session.reset) {
+      appendPlaybackLogLine(
+        `[音源] 音声セッション確認 (${reason}): state ${result.before}→${result.after}` +
+          `, 宣言 ${result.session.before ?? 'なし'}→${result.session.after ?? 'なし'}` +
+          `${result.session.reset ? ' (宣言リセット)' : ''}${result.cycled ? ' (出力作り直し)' : ''}`
+      );
+    }
+    return audioCtxRef.current;
+  };
+  // 画面へ戻ったときは、割り込みを観測していた場合だけ宣言を
+  // リセットする。再生の開始・停止・位置には一切触らない
+  // （resume は次の再生タップのジェスチャの中で行う）。
+  useEffect(() => {
+    const onReturn = () => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if (!audioInterruptedRef.current) return;
+      const session = resetPlaybackAudioSession();
+      appendPlaybackLogLine(
+        `[音源] 画面復帰で音声セッション宣言だけリセット: ${session.before ?? 'なし'}→${session.after ?? 'なし'}`
+      );
+    };
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('pageshow', onReturn);
+    return () => {
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('pageshow', onReturn);
+    };
+  }, []);
   const sourceNodeRef = useRef(null);
   const sfxNodesRef = useRef([]);
   // v6.20.27: 区間連結メイン音源の再生中ソースとスケジュール状態。
@@ -1425,11 +1544,30 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
     [clips, selectedClipId]
   );
 
-  // Push current clips snapshot before mutating
-  const pushUndoSnapshot = useCallback((currentList) => {
-    setHistoryPast((prev) => [...prev.slice(-39), cloneClips(currentList)]);
-    setHistoryFuture([]);
-  }, []);
+  // Push current clips snapshot before mutating.
+  // v8.1.9: エフェクトセット定義も同じ履歴に載せる（制作画面での
+  // 作成・編集・削除・改名を Undo / Redo で戻せるように）。
+  const cloneEffectSetsForHistory = (sets) =>
+    Object.fromEntries(
+      Object.entries(sets || {}).map(([name, list]) => [
+        name,
+        Array.isArray(list) ? list.map((fx) => ({ ...fx })) : [],
+      ])
+    );
+  const makeHistorySnapshot = useCallback(
+    (currentList) => ({
+      clips: cloneClips(currentList),
+      effectSets: cloneEffectSetsForHistory(effectSetsRef.current),
+    }),
+    []
+  );
+  const pushUndoSnapshot = useCallback(
+    (currentList) => {
+      setHistoryPast((prev) => [...prev.slice(-39), makeHistorySnapshot(currentList)]);
+      setHistoryFuture([]);
+    },
+    [makeHistorySnapshot]
+  );
 
   const commitClips = useCallback(
     (updater) => {
@@ -1451,25 +1589,47 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
     setHistoryPast((past) => {
       if (past.length === 0) return past;
       const previous = past[past.length - 1];
+      const prevClips = Array.isArray(previous) ? previous : previous.clips;
       setClips((cur) => {
-        setHistoryFuture((f) => [cloneClips(cur), ...f.slice(0, 39)]);
-        return previous;
+        setHistoryFuture((f) => [makeHistorySnapshot(cur), ...f.slice(0, 39)]);
+        return prevClips;
       });
+      if (!Array.isArray(previous) && previous.effectSets) {
+        setEffectSets(cloneEffectSetsForHistory(previous.effectSets));
+      }
+      if (!autoSaveBannerRef.current) autoSaveReadyRef.current = true;
       return past.slice(0, -1);
     });
-  }, []);
+  }, [makeHistorySnapshot]);
 
   const handleRedo = useCallback(() => {
     setHistoryFuture((future) => {
       if (future.length === 0) return future;
       const next = future[0];
+      const nextClips = Array.isArray(next) ? next : next.clips;
       setClips((cur) => {
-        setHistoryPast((p) => [...p.slice(-39), cloneClips(cur)]);
-        return next;
+        setHistoryPast((p) => [...p.slice(-39), makeHistorySnapshot(cur)]);
+        return nextClips;
       });
+      if (!Array.isArray(next) && next.effectSets) {
+        setEffectSets(cloneEffectSetsForHistory(next.effectSets));
+      }
+      if (!autoSaveBannerRef.current) autoSaveReadyRef.current = true;
       return future.slice(1);
     });
-  }, []);
+  }, [makeHistorySnapshot]);
+
+  // v8.1.9: エフェクト制作画面の確定（作成・保存・複製・削除）。
+  // 履歴へ積んでからセット定義と参照クリップを原子的に差し替える。
+  const handleCommitEffectSets = useCallback(
+    (nextSets, nextClips) => {
+      pushUndoSnapshot(clips);
+      setEffectSets(nextSets || {});
+      if (Array.isArray(nextClips) && nextClips !== clips) setClips(nextClips);
+      if (!autoSaveBannerRef.current) autoSaveReadyRef.current = true;
+    },
+    [clips, pushUndoSnapshot]
+  );
 
   // v6.18.9: 再生中に画面を触ったら、その瞬間の再生位置を画面全体へ反映する
   // （「ここで分割」「現在位置を開始に」などのボタンが、0.5秒前の位置を使わないように）
@@ -2305,6 +2465,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       const wholeBuffer = audioData._wholeTrackBuffer;
       if (!wholeBuffer) return false;
       stopMainSegmentNodes();
+      releaseMainSegmentBuffers(audioData); // v8.1.12: 全体で鳴らす間は区間の PCM を持たない
       if (sourceNodeRef.current) {
         try {
           sourceNodeRef.current.stop();
@@ -2346,6 +2507,21 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         if (whole) return 'whole';
         const okSeg = await startSegmentedMainAt(offsetSec, rate, soloOverride, run);
         return okSeg ? 'segmented' : null;
+      }
+      // v8.1.12: 最初の区間がほぼ全曲の長さなら、区間と全体で2回デコードせず
+      // 全体を1回だけデコードして始める（PCM の二重持ちを作らない）。
+      // 適格でない・失敗した場合は従来の「区間で開始→裏で全体」へ進む。
+      const segs = getMainSegments(audioData);
+      const at = segs ? locateSegment(segs, offsetSec) : null;
+      const firstSeg = at ? segs[at.index] : null;
+      if (
+        firstSeg &&
+        !firstSeg.audioBuffer &&
+        shouldDecodeWholeFirst(firstSeg.duration, audioData.duration)
+      ) {
+        const whole = await startWholeMainAt(offsetSec, rate, soloOverride, run);
+        if (whole) return 'whole';
+        if (run !== null && !playRunGuardRef.current?.isCurrent(run)) return null;
       }
       const ok = await startSegmentedMainAt(offsetSec, rate, soloOverride, run);
       if (!ok) return null;
@@ -2411,6 +2587,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       });
       if (decision.action !== 'switch') {
         appendPlaybackLogLine(`[再生] 全体デコード切替 見送り (理由: ${decision.reason})`);
+        // v8.1.12: 待つ間に止められていた場合。次は全体から始まるので区間は手放す
+        if (!mainSegSchedRef.current) releaseMainSegmentBuffers(targetAudio);
         return;
       }
       // 切り替え位置はスケジューラ自身の時計から、実際に予約する
@@ -2436,6 +2614,10 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       }
       mainSegNodesRef.current = [];
       sourceNodeRef.current = source;
+      // v8.1.12: 切り替えた後は区間の PCM をもう使わない。放っておくと全体の
+      // PCM と二重に残り続けるので手放す（鳴っている間のソースは自分で参照を
+      // 持つため音は切れない。後で区間が要れば必要な分だけ読み直す）。
+      releaseMainSegmentBuffers(targetAudio);
       // tick の再生位置時計を切替点へ rebasing する（位置が飛ばない）。
       playStartOffsetRef.current = atSec;
       playStartWallRef.current = performance.now() + (whenCtx - actx.currentTime) * 1000;
@@ -2823,12 +3005,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
     // ＝重なった開始の tick チェーン生き残り対策）。
     const run = playRunGuardRef.current.begin();
 
-    if (!audioCtxRef.current) {
-      audioCtxRef.current = new (window.AudioContext || window.webkitAudioContext)();
-    }
-    if (audioCtxRef.current.state === 'suspended') {
-      await audioCtxRef.current.resume();
-    }
+    // v8.1.13: 'interrupted' でも resume し、宣言も置き直す。
+    await ensureMainAudioContextRunning('togglePlay');
     if (!playRunGuardRef.current.isCurrent(run)) return;
 
     let startOffset = currentTime >= audioData.duration - 0.05 ? 0 : currentTime;
@@ -2989,12 +3167,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       rafRef.current = null;
     }
 
-    if (!audioCtxRef.current) {
-      audioCtxRef.current = new (window.AudioContext || window.webkitAudioContext)();
-    }
-    if (audioCtxRef.current.state === 'suspended') {
-      await audioCtxRef.current.resume();
-    }
+    // v8.1.13: 'interrupted' でも resume し、宣言も置き直す。
+    await ensureMainAudioContextRunning('playFromTime');
 
     const startSourceAt = (offsetSec) => {
       if (sourceNodeRef.current) {
@@ -3105,12 +3279,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         rafRef.current = null;
       }
 
-      if (!audioCtxRef.current) {
-        audioCtxRef.current = new (window.AudioContext || window.webkitAudioContext)();
-      }
-      if (audioCtxRef.current.state === 'suspended') {
-        await audioCtxRef.current.resume();
-      }
+      // v8.1.13: 'interrupted' でも resume し、宣言も置き直す。
+      await ensureMainAudioContextRunning('playRange');
       if (!playRunGuardRef.current.isCurrent(run)) return;
 
       const startSourceAt = (offsetSec) => {
@@ -3272,6 +3442,9 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         bgConfig,
         audioLevel,
         vocalAudioLevel,
+        bpm, // v8.1.6: beatMod 用
+        beatOffset, // v8.1.6: beatMod 用
+        effectSets, // v8.1.7: エフェクトセット
         isExport: false,
       });
       reportPreviewFrameMs(currentTime, performance.now() - drawT0, isPlaying);
@@ -3293,6 +3466,9 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         showSafeZone,
         bgConfig,
         audioLevel,
+        bpm, // v8.1.6: beatMod 用
+        beatOffset, // v8.1.6: beatMod 用
+        effectSets, // v8.1.7: エフェクトセット
         isExport: true,
       });
     }
@@ -3973,7 +4149,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
     return asset;
   };
 
-  const handleAddTextClipToTimeline = ({ textStyle, textAnim = 'none', animSpeed = 1 }) => {
+  const handleAddTextClipToTimeline = ({ textStyle, effectSet = '', textAnim = 'none', animSpeed = 1 }) => {
     if (!audioData) return;
     const targetLane = lockedLanes[activeLane] ? 2 : activeLane;
     if (lockedLanes[targetLane]) {
@@ -3981,7 +4157,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       return;
     }
 
-    const asset = createTextCardAsset(textStyle);
+    const asset = createTextCardAsset({ ...textStyle, effectSet, effectSets });
     setDeck((prev) => [...prev, asset]);
 
     const snapped = quantizeTime(currentTime, bpm, beatOffset, quantizeEnabled);
@@ -4001,6 +4177,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       fadeOutDuration: 0,
       blendMode: 'source-over',
       textStyle: { ...asset.textStyle },
+      ...(effectSet ? { effectSet } : {}),
       textAnim,
       animSpeed,
       x: 0,
@@ -4090,12 +4267,13 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
     // v6.20.10: lazy audio assets retain no card canvas (see
     // createLazyAudioClipAsset in audio.js); regenerate the card
     // transiently so duplicating an SE asset keeps working.
-    const srcCanvas = src.canvas || (src.isAudio ? renderAudioCardCanvas(src.name, src.duration, src.peaks || []) : null);
+    const srcCanvas = getDeckItemCanvas(src) || (src.isAudio ? renderAudioCardCanvas(src.name, src.duration, src.peaks || []) : null);
     if (!srcCanvas) return;
     const copyCanvas = document.createElement('canvas');
     copyCanvas.width = srcCanvas.width;
     copyCanvas.height = srcCanvas.height;
     copyCanvas.getContext('2d').drawImage(srcCanvas, 0, 0);
+    copyCanvasSource(srcCanvas, copyCanvas); // v8.1.12: 元の画像も引き継ぐ（保存・入れ直しに使う）
     const copyItem = {
       id: `copy-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: `${src.name}_copy`,
@@ -4117,7 +4295,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
   };
 
   const handleDeleteUnusedAssets = () => {
-    const usedIds = new Set(clips.map((c) => c.assetId).filter(Boolean));
+    // v8.1.12: 表情の差分・自動まばたき・自動口パクだけが使う絵も「使用中」
+    const usedIds = collectTimelineAssetIds(clips);
     // v6.20.38: サムネイル作成（静止画）だけが使う素材を「未使用」と
     // して消さない。背景・画像レイヤー・コマ枠の中画像が対象。
     for (const id of collectStillAssetIds(stills)) usedIds.add(id);
@@ -4170,7 +4349,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       if (cacheHolder?.descriptor && exportConfig.audioCacheEnabled !== false) {
         try {
           const { buildAudioCacheKey, compareAudioCacheKeys, AUDIO_CACHE_ZIP_MAX_DURATION_SEC } = await import(
-            './audioCache.js?ver=8.1.1'
+            './audioCache.js?ver=8.2.0'
           );
           const desc = cacheHolder.descriptor;
           const cacheDurSec = desc.sampleRate > 0 ? desc.totalSamples / desc.sampleRate : Infinity;
@@ -4217,6 +4396,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         bgConfig,
         exportConfig,
         groupNames,
+        effectSets,
+        fileNameBase,
         assetGroups,
         sceneGroups,
         stills,
@@ -4295,6 +4476,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         bgConfig,
         exportConfig,
         groupNames,
+        effectSets,
+        fileNameBase,
         assetGroups,
         sceneGroups,
         stills,
@@ -4442,7 +4625,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
   splitRefreshRef.current = refreshSplitPlan;
 
   const openSplitSaveModal = () => {
-    setSplitSaveBaseName(defaultSplitBaseName());
+    setSplitSaveBaseName(sanitizeFileNameBase(fileNameBase) || defaultSplitBaseName());
     splitTargetDebouncerRef.current?.cancel();
     splitPlanGenRef.current += 1; // invalidate any in-flight refresh from a previous open
     setSplitPlanState(null);
@@ -4527,6 +4710,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
           bgConfig,
           exportConfig,
           groupNames,
+          effectSets,
+          fileNameBase,
           assetGroups,
           sceneGroups,
           stills,
@@ -4580,6 +4765,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
           assetBytes: planState.assetBytes,
           clips,
           groupNames,
+          effectSets,
           stills,
           audioSummary: splitAudioSummaryOf(planState.audioModel),
           generatedBy,
@@ -4679,7 +4865,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       clips,
       assetBytes,
       duration: audioData.duration || 0,
-      projectName: defaultSplitBaseName(),
+      projectName: sanitizeFileNameBase(fileNameBase) || defaultSplitBaseName(),
       videoBytesPerSec: ((Number(exportConfig.bitrate) || 6_000_000) + 128_000) / 8,
       fixedOverheadBytes: estimateSplitFixedOverheadBytes(),
     });
@@ -4711,6 +4897,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
           assetBytes: planned.assetBytes,
           clips,
           groupNames,
+          effectSets,
           stills,
           audioSummary: splitAudioSummaryOf(planned.audioModel),
           split: { mode: 'diff', part: 1, of: 1 },
@@ -4722,6 +4909,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
           audioData,
           assetIds: plan.pack.assetIds,
           planClips: plan.pack.clips || [],
+          effectSets,
           baseName: plan.baseName,
           catalog,
           onProgress: ({ progress, step, detail }) => {
@@ -4860,6 +5048,16 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       if (Object.keys(merged.groupNames).length > 0) {
         setGroupNames((prev) => ({ ...prev, ...merged.groupNames }));
       }
+      // v8.1.7: 相手側のプロジェクト定義エフェクトセットも連結する
+      // （同名は相手側が勝つ。クリップの effectSet 参照が迷子にならない）。
+      if (merged.effectSets && Object.keys(merged.effectSets).length > 0) {
+        setEffectSets((prev) => ({ ...prev, ...merged.effectSets }));
+      }
+      // v8.1.8: 続きの連結では今の保存名ベースを保ち、空のときだけ
+      // 相手側のベースを引き継ぐ。
+      if (!sanitizeFileNameBase(fileNameBase) && res.fileNameBase) {
+        setFileNameBase(res.fileNameBase);
+      }
       if (merged.assetGroups.length > 0) setAssetGroups((prev) => [...prev, ...merged.assetGroups]);
       if (merged.sceneGroups.length > 0) setSceneGroups((prev) => [...prev, ...merged.sceneGroups]);
       // v6.20.38: 相手側のサムネイル（静止画）も連結する。従来は
@@ -4898,6 +5096,207 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       setProjectNotice({ type: 'error', text: `連結エラー: ${err.message}` });
     } finally {
       setLoadState({ active: false, progress: 0, fileName: '', step: '', detail: '', startedAt: 0 });
+    }
+  };
+
+  // v8.1.5: 分割ZIPの一括オープン。AI共有用の時間分割パートを全部
+  // 選ぶと、照合（同一セットか・欠け・混入）→ 逐次インポート＋
+  // マージ → 1プロジェクトとして開く。分割は AI 側の都合の形式
+  // なので、開く手間は本体が引き受ける。不足・混入がある場合は
+  // 黙って開かず、内容を示してから利用者に選ばせる。
+  const readSplitPartDescriptor = async (file) => {
+    try {
+      const { zip } = await inspectZipPackageWithHandle(file);
+      const findEntry = (base) => {
+        const direct = zip.file(base);
+        if (direct) return direct;
+        const pattern = new RegExp(`(^|/)${base.replace('.', '\\.')}$`, 'i');
+        const candidates = Object.keys(zip.files)
+          .filter((p) => !zip.files[p].dir && pattern.test(p))
+          .sort((a, b) => a.length - b.length);
+        return candidates.length > 0 ? zip.file(candidates[0]) : null;
+      };
+      const readJson = async (entry) => {
+        if (!entry) return null;
+        try {
+          return JSON.parse(await entry.async('string'));
+        } catch (_) {
+          return null;
+        }
+      };
+      const catalog = await readJson(findEntry('catalog.json'));
+      const project = await readJson(findEntry('project.json'));
+      const desc = describeSplitPart({ fileName: file.name, catalog, project });
+      desc.file = file;
+      return desc;
+    } catch (err) {
+      return { fileName: file.name, ok: false, reason: `ZIPとして読めませんでした（${err.message}）`, file };
+    }
+  };
+
+  const runSplitOpen = async (plan) => {
+    const filesByPart = splitOpenFilesRef.current;
+    stopAudioPlayback();
+    beginPlaybackBlock();
+    const startedAt = performance.now();
+    splitOpenCancelRef.current = false;
+    loadCancelHandlerRef.current = () => {
+      splitOpenCancelRef.current = true;
+    };
+    const total = plan.ordered.length;
+    setLoadState({
+      active: true,
+      progress: 0.02,
+      fileName: plan.projectName || '分割プロジェクト',
+      step: '分割パートを読み込み中...',
+      detail: '',
+      startedAt,
+      cancellable: true,
+    });
+    setProjectNotice({ type: 'info', text: `分割パートを連結して開いています... (${total}パート)` });
+    appendLoadLogLine(`[分割読込] 開始: ${plan.projectName} ${total}/${plan.of}パート`);
+    let applied = false;
+    try {
+      const acc = createSplitPartAccumulator();
+      for (let i = 0; i < total; i++) {
+        if (splitOpenCancelRef.current) {
+          appendLoadLogLine('[分割読込] キャンセルされました（状態は未変更）');
+          setProjectNotice({
+            type: 'info',
+            text: '分割ZIPの一括オープンを中止しました（今の編集内容はそのままです）',
+          });
+          return;
+        }
+        const desc = plan.ordered[i];
+        const file = filesByPart.get(desc.part);
+        if (!file) throw new Error(`パート${desc.part}のファイルが見つかりません`);
+        // パートは1つずつ読み込んでマージし、全パートを同時に
+        // 展開した状態にはしない（メモリ膨張の回避）。
+        const imported = await importProjectZip(file, {
+          onProgress: ({ progress, step, detail }) => {
+            setLoadState((prev) => ({
+              ...prev,
+              progress: (i + (progress || 0)) / total,
+              step: `パート ${desc.part}/${plan.of}: ${step || '読み込み中...'}`,
+              detail: detail !== undefined ? detail : prev.detail,
+            }));
+          },
+        });
+        accumulateSplitPart(acc, imported);
+        appendLoadLogLine(`[分割読込] パート ${desc.part}/${plan.of} を連結（${i + 1}/${total}）`);
+      }
+      const merged = finalizeSplitPartMerge(acc);
+      if (!merged) throw new Error('マージ結果が空でした');
+      const baseAudio = merged.base.audioData;
+      const nextAudio = createSegmentedMainAudioData({
+        segments: merged.audioSegments,
+        name: baseAudio?.name,
+        previousNames: baseAudio?.previousNames,
+      });
+      refreshMainAudioPeaks(nextAudio);
+      if (baseAudio) carryPersistedKey(baseAudio, nextAudio);
+      applyImportedProjectState({
+        ...merged.base,
+        audioData: nextAudio,
+        deck: merged.deck,
+        clips: merged.clips,
+        groupNames: merged.groupNames,
+        effectSets: merged.effectSets || {},
+        assetGroups: merged.assetGroups,
+        sceneGroups: merged.sceneGroups,
+        stills: merged.stills,
+        references: merged.references,
+        // パート単体の AAC キャッシュは連結後のプロジェクトには
+        // 対応しないため引き継がない。
+        audioCache: null,
+      }, {
+        // v8.1.10: 状態の印に出す「開いたファイル」は分割の連結であることを明記する
+        sourceFileName: `${plan.projectName || '分割プロジェクト'}（分割パート${total}件を連結）`,
+      });
+      applied = true;
+      const st = merged.stats;
+      const missingNote =
+        plan.missingRuns.length > 0
+          ? `。不足パート ${plan.missingRuns
+              .map(
+                (r) =>
+                  `${r.parts.map((p) => `パート${p}`).join('・')}（元の ${r.start.toFixed(1)}–${r.end.toFixed(1)}秒）`
+              )
+              .join('、')} は含まれていません（連結は詰めて繋がります）`
+          : '';
+      appendLoadLogLine(
+        `[分割読込] 完了: クリップ${st.addedClips}件・素材${st.addedAssets}点・${merged.duration.toFixed(1)}秒`
+      );
+      setProjectNotice({
+        type: 'success',
+        text:
+          `分割パートを連結して開きました (${plan.projectName}): ${st.parts}パート・クリップ${st.addedClips}件・素材${st.addedAssets}点` +
+          (st.dedupedAssets > 0 ? `（重複${st.dedupedAssets}点を統合）` : '') +
+          `・合計 ${merged.duration.toFixed(1)}秒${missingNote}`,
+      });
+      flashHeaderMenu();
+    } catch (err) {
+      pushDebugLog('error', `分割ZIP一括オープンエラー: ${err.message}`, err?.stack || '');
+      setProjectNotice({ type: 'error', text: `分割ZIP一括オープンエラー: ${err.message}` });
+    } finally {
+      loadCancelHandlerRef.current = null;
+      setLoadState({ active: false, progress: 0, fileName: '', step: '', detail: '', startedAt: 0 });
+      if (applied) schedulePlaybackUnblock();
+      else cancelPlaybackBlock();
+    }
+  };
+
+  const handleLoadSplitParts = async (e) => {
+    const files = [...(e.target.files || [])];
+    e.target.value = '';
+    if (files.length === 0) return;
+    stopAudioPlayback();
+    const startedAt = performance.now();
+    setLoadState({
+      active: true,
+      progress: 0.05,
+      fileName: `${files.length}ファイル`,
+      step: '分割パートを照合中...',
+      detail: '',
+      startedAt,
+    });
+    const resetLoad = () =>
+      setLoadState({ active: false, progress: 0, fileName: '', step: '', detail: '', startedAt: 0 });
+    try {
+      // 照合フェーズ: catalog.json と splitInfo だけを読む
+      // （パート実体はまだ展開しない）。
+      const descriptors = [];
+      for (let i = 0; i < files.length; i++) {
+        setLoadState((prev) => ({
+          ...prev,
+          progress: 0.05 + (0.25 * (i + 1)) / files.length,
+          detail: files[i].name,
+        }));
+        descriptors.push(await readSplitPartDescriptor(files[i]));
+      }
+      const plan = validateSplitPartSet(descriptors);
+      if (plan.ordered.length === 0) {
+        const reasons = plan.problems.map((p) => `${p.fileName}: ${p.reason}`).join(' / ');
+        pushDebugLog('error', '分割ZIP一括オープン: 開けるパートなし', reasons);
+        setProjectNotice({ type: 'error', text: `開ける分割パートがありませんでした。${reasons}` });
+        resetLoad();
+        return;
+      }
+      const filesByPart = new Map();
+      for (const desc of plan.ordered) {
+        if (desc.file) filesByPart.set(desc.part, desc.file);
+      }
+      splitOpenFilesRef.current = filesByPart;
+      resetLoad();
+      if (plan.complete) {
+        await runSplitOpen(plan);
+      } else {
+        // 黙って開かず、不足・混入の内容を示して選ばせる。
+        setSplitOpenConfirm({ plan });
+      }
+    } catch (err) {
+      resetLoad();
+      setProjectNotice({ type: 'error', text: `分割ZIPの照合エラー: ${err.message}` });
     }
   };
 
@@ -5028,6 +5427,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
           stageSize,
           exportConfig,
           groupNames,
+          effectSets,
+          fileNameBase,
           assetGroups,
           sceneGroups,
           stills,
@@ -5050,6 +5451,21 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         if (result.groupNames && typeof result.groupNames === 'object') {
           setGroupNames(result.groupNames);
         }
+        if (result.effectSets && typeof result.effectSets === 'object') {
+          setEffectSets(result.effectSets);
+        }
+        // v8.1.8: 保存ファイル名のベース。フルJSONに無く、開いた
+        // ファイル名が vermilion_project_ 形式でなければそこから種を
+        // まく（保存メニューに見える形で入り、編集・消去できる）。
+        if (typeof result.fileNameBase === 'string') {
+          const seeded =
+            result.mode === 'full' && !result.fileNameBase && /\.(json|zip)$/i.test(sourceLabel || '')
+              ? seedFileNameBaseFromFileName(sourceLabel)
+              : '';
+          setFileNameBase(result.fileNameBase || seeded);
+        }
+        // v8.1.10: フルJSONで開き直したときは「開いたファイル」を更新する（パッチでは変えない）
+        if (result.mode === 'full') setLoadedFileName(sanitizeLoadedFileName(sourceLabel || '貼付JSON'));
         if (Array.isArray(result.assetGroups)) {
           setAssetGroups(result.assetGroups);
         }
@@ -5158,6 +5574,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       bgConfig,
       exportConfig,
       groupNames,
+      effectSets,
+      fileNameBase,
       assetGroups,
       sceneGroups,
       selectedClipId,
@@ -5186,6 +5604,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         bgConfig,
         exportConfig,
         groupNames,
+        effectSets,
+        fileNameBase,
         assetGroups,
         sceneGroups,
         references,
@@ -5204,7 +5624,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       flashHeaderMenu();
       return { ok: false, error: errMsg };
     }
-  }, [audioData, deck, clips, bpm, beatOffset, quantizeEnabled, mutedLanes, soloLanes, lockedLanes, bgConfig, stageSize, exportConfig, groupNames, assetGroups, sceneGroups, references]);
+  }, [audioData, deck, clips, bpm, beatOffset, quantizeEnabled, mutedLanes, soloLanes, lockedLanes, bgConfig, stageSize, exportConfig, groupNames, effectSets, fileNameBase, assetGroups, sceneGroups, references]);
 
   const handleCopyAiIntroSpec = useCallback(async () => {
     try {
@@ -5215,6 +5635,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         bpm,
         beatOffset,
         groupNames,
+        effectSets,
         sceneGroups,
         stills,
         references,
@@ -5240,7 +5661,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       setProjectNotice({ type: 'error', text: msg });
       return { ok: false, error: msg };
     }
-  }, [audioData, deck, clips, bpm, beatOffset, groupNames, sceneGroups, stills, aiEditHistory, references]);
+  }, [audioData, deck, clips, bpm, beatOffset, groupNames, effectSets, sceneGroups, stills, aiEditHistory, references]);
 
   const handleCopyAiBhsScenario = useCallback(async () => {
     try {
@@ -5277,6 +5698,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
           bpm,
           beatOffset,
           groupNames,
+          effectSets,
           sceneGroups,
           stills,
           references,
@@ -5301,8 +5723,40 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         return { ok: false, error: msg };
       }
     },
-    [audioData, deck, clips, bpm, beatOffset, groupNames, sceneGroups, stills, references, aiEditHistory, exportConfig]
+    [audioData, deck, clips, bpm, beatOffset, groupNames, effectSets, sceneGroups, stills, references, aiEditHistory, exportConfig]
   );
+
+  // v8.1.10: AI確認用動画と引き継ぎテキストの「状態の印」。両方とも同じ関数で
+  // 同じ state から作る（書き出しの自動開始は setTimeout 経由で呼ばれるため、
+  // 最新の描画で更新される ref から読む）。clips / deckMap だけは書き出し側の
+  // 差し替え（パッチ適用直後の nextClips）を優先する。
+  const aiStateMarkInputsRef = useRef(null);
+  aiStateMarkInputsRef.current = {
+    clips,
+    deckMap,
+    audioData,
+    bpm,
+    beatOffset,
+    stageSize,
+    bgConfig,
+    effectSets,
+    fileNameBase,
+    loadedFileName,
+    aiEditHistory,
+  };
+  const makeAiStateMark = ({ clipsOverride = null, deckMapOverride = null } = {}) => {
+    const cur = aiStateMarkInputsRef.current || {};
+    try {
+      return buildAiStateMark({
+        ...cur,
+        clips: Array.isArray(clipsOverride) ? clipsOverride : cur.clips,
+        deckMap: deckMapOverride || cur.deckMap,
+      });
+    } catch (err) {
+      console.warn('[VERMILION] 状態の印を作れませんでした（印なしで続行）:', err);
+      return null;
+    }
+  };
 
   const handleBuildAiPrompt = useCallback(
     ({
@@ -5330,13 +5784,16 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         targetScopeLabel,
         aiEditHistory,
         references,
+        effectSets,
+        fileNameBase,
         includeFullSpec,
         fullSpecText: includeFullSpec ? AI_FULL_SPEC_TEXT : '',
         appVersion: APP_VERSION,
         aiTextOnly: Boolean(exportConfig?.aiTextOnly),
+        stateMark: makeAiStateMark(), // v8.1.10
       });
     },
-    [audioData, clips, deckMap, deck, bpm, beatOffset, lockedLanes, mutedLanes, bgConfig, aiEditHistory, references, exportConfig]
+    [audioData, clips, deckMap, deck, bpm, beatOffset, lockedLanes, mutedLanes, bgConfig, aiEditHistory, references, effectSets, fileNameBase, loadedFileName, stageSize, exportConfig]
   );
 
   // v6.20.31: `installedSource` (optional) is a completed streaming
@@ -5349,7 +5806,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
   // 通常の完了時適用と、プレイヤーフローの早期適用 (読み込み継続中)
   // の両方から使う。early の場合は読み込みログの節目を早期側の文言に
   // する以外は同一の反映を行う。
-  const applyImportedProjectState = (imported, { early = false } = {}) => {
+  const applyImportedProjectState = (imported, { early = false, sourceFileName = undefined } = {}) => {
     appendLoadLogLine(early ? '[プレイヤー] 早期状態の反映 開始' : '[読込] import 完了・状態反映 開始');
     if (!early) {
       setLoadLogStage('imported');
@@ -5373,6 +5830,9 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       ...(imported.exportConfig || { fps: EXPORT_FPS, bitrate: 6_000_000 }),
     }));
     setGroupNames(imported.groupNames || {});
+    setEffectSets(imported.effectSets || {});
+    setFileNameBase(imported.fileNameBase || '');
+    if (sourceFileName !== undefined) setLoadedFileName(sanitizeLoadedFileName(sourceFileName)); // v8.1.10
     setAssetGroups(Array.isArray(imported.assetGroups) ? imported.assetGroups : []);
     setSceneGroups(Array.isArray(imported.sceneGroups) ? imported.sceneGroups : []);
     setStills(Array.isArray(imported.stills) ? imported.stills : []);
@@ -5536,6 +5996,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
             bgConfig,
             exportConfig,
             groupNames,
+            effectSets,
+            fileNameBase,
             assetGroups,
             sceneGroups,
             stills,
@@ -5561,6 +6023,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         applyStageSize(res.stageSize);
         setExportConfig((prev) => ({ ...prev, ...res.exportConfig }));
         if (res.groupNames && typeof res.groupNames === 'object') setGroupNames(res.groupNames);
+        if (res.effectSets && typeof res.effectSets === 'object') setEffectSets(res.effectSets);
+        if (typeof res.fileNameBase === 'string') setFileNameBase(res.fileNameBase);
         if (Array.isArray(res.assetGroups)) setAssetGroups(res.assetGroups);
         if (Array.isArray(res.sceneGroups)) setSceneGroups(res.sceneGroups);
         if (Array.isArray(res.stills)) setStills(res.stills);
@@ -5594,7 +6058,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       if (pkgType === 'group-patch') {
         const res = await importGroupPatchFile(
           file,
-          { audioData, deck, clips, groupNames },
+          { audioData, deck, clips, groupNames, effectSets, fileNameBase },
           {
             onProgress: ({ progress, step, detail }) => {
               setLoadState((s) => ({ ...s, progress, step: step || s.step, detail: detail !== undefined ? detail : s.detail }));
@@ -5605,6 +6069,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         setDeck(res.deck);
         setClips(res.clips);
         setGroupNames(res.groupNames || {});
+        if (res.effectSets && typeof res.effectSets === 'object') setEffectSets(res.effectSets);
+        if (typeof res.fileNameBase === 'string') setFileNameBase(res.fileNameBase);
         setProjectNotice({
           type: 'success',
           text: `グループパッチZIP読込完了 (${file.name}): ${res.updatedGroups}グループ (${res.updatedClips}クリップ) / 素材差し替え${res.replacedAssets}・追加${res.addedAssets}`,
@@ -5621,7 +6087,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         // なった時点で早期状態を反映し、再生確認ダイアログを出す。
         onPlayable: loadOptions.playerEarly
           ? (earlyState) => {
-              applyImportedProjectState(earlyState, { early: true });
+              applyImportedProjectState(earlyState, { early: true, sourceFileName: file.name });
               playerEarlyAppliedRef.current = true;
               setPlayerPromptOpen(true);
               appendLoadLogLine('[プレイヤー] 再生可能になったため再生確認を表示');
@@ -5694,7 +6160,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         setLoadLogStage('applied');
         markLoadPhaseMilestone('applied');
       } else {
-        applyImportedProjectState(imported);
+        applyImportedProjectState(imported, { sourceFileName: file.name });
       }
 
       const elapsedSec = ((performance.now() - startedAt) / 1000).toFixed(1);
@@ -5907,6 +6373,64 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       setLoadState({ active: false, progress: 0, fileName: '', step: '', detail: '', startedAt: 0 });
       setProjectNotice({ type: 'error', text: `プロジェクトZIPの取得に失敗しました: ${err.message}` });
     }
+  };
+
+  // v8.1.4: 公式サンプル。ハブベース (既定は location.origin のルート)
+  // の ?api=samples から一覧を取得してモーダルに出し、選択されたら
+  // 既存のリモート ZIP 読込経路 (project.json 先行・ストリーミング
+  // 早期構築) で開く。取得失敗・0件・形式不正は理由を表示して終わる
+  // (無言で固まらない)。開いたサンプルの編集は端末側の自動保存行きで、
+  // ハブへ書き戻す経路は付けない。
+  const getHubBase = () => window.StudioHubs ? window.location.origin + '/official/' : defaultHubBase(window.location.origin);
+  const closeHub = () => { ++hubRequest.current; setHubSamplesModal(null); };
+
+  const openHubSamples = async () => {
+    const request = ++hubRequest.current;
+    const base = getHubBase();
+    setHubSamplesModal({ status: 'loading' });
+    pushDebugLog('info', '公式サンプル一覧を取得中...', `${base}?api=samples`);
+    // 取得が返ってこないまま固まらないよう30秒で打ち切る。
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 30000) : null;
+    try {
+      const samples = await fetchHubSamples(base, (url, opts) =>
+        fetch(url, { ...opts, signal: ctrl ? ctrl.signal : undefined })
+      );
+      if (request !== hubRequest.current) return;
+      pushDebugLog('success', `公式サンプル一覧を取得: ${samples.length}件`);
+      setHubSamplesModal(samples.length ? { status: 'ready', samples } : { status: 'empty' });
+    } catch (err) {
+      if (request !== hubRequest.current) return;
+      const reason =
+        err?.name === 'AbortError'
+          ? 'ハブへの接続がタイムアウトしました（30秒）'
+          : err?.message || '不明なエラー';
+      pushDebugLog('error', `公式サンプル一覧の取得に失敗: ${reason}`);
+      setHubSamplesModal({ status: 'error', message: reason });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  const handlePickHubSample = async (sample) => {
+    const url = resolveSampleUrl(getHubBase(), sample);
+    const api = window.StudioHubs;
+    if (api) {
+      if (window.vcSampleAnswer) return;
+      const approved = await new Promise(resolve => {
+        window.vcSampleAnswer = ok => { delete window.vcSampleAnswer; resolve(ok); };
+        try { api.request(sample.url); } catch { window.vcSampleAnswer(false); }
+      });
+      if (!approved) return;
+      window.vcNewProject?.();
+    }
+    closeHub();
+    if (!url) {
+      setProjectNotice({ type: 'error', text: 'サンプルのURLを解決できませんでした' });
+      return;
+    }
+    pushDebugLog('info', `公式サンプルを開く: ${sample.title}`, url);
+    try { await handleLoadRemoteProjectZip(url, sample.file); } finally { api?.finished(); }
   };
 
   useEffect(() => {
@@ -6154,14 +6678,11 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
     let rightSwapPatch = {};
     if (Array.isArray(selectedClip.assetSwaps) && selectedClip.assetSwaps.length > 0) {
       const sortedSwaps = selectedClip.assetSwaps.slice().sort((a, b) => (Number(a.time) || 0) - (Number(b.time) || 0));
-      let activeSwap = null;
-      sortedSwaps.forEach((sw) => {
-        if ((Number(sw.time) || 0) <= relSplit + 0.0001) activeSwap = sw;
-      });
       const rightSwaps = sortedSwaps
         .filter((sw) => (Number(sw.time) || 0) > relSplit + 0.0001)
         .map((sw) => ({ ...sw, time: Number(((Number(sw.time) || 0) - relSplit).toFixed(4)) }));
-      if (activeSwap) rightSwaps.unshift({ ...activeSwap, time: 0 });
+      // v8.1.13: 途中の角度で止めている切替は、相手の絵も一緒に 0 秒へ置く
+      rightSwaps.unshift(...carrySwapsAtCut(selectedClip, relSplit));
       leftSwapPatch = { assetSwaps: sortedSwaps.filter((sw) => (Number(sw.time) || 0) < relSplit).map((sw) => ({ ...sw })) };
       rightSwapPatch = { assetSwaps: rightSwaps };
     }
@@ -6569,7 +7090,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
   const handleImportPsdRig = useCallback(
     async (file, { maxDim = 1280, includeHiddenAsClips = false, foldersAsSubBones = true } = {}) => {
       if (!file) return { ok: false, error: 'PSDファイルが選択されていません' };
-      const { importPsdAsRig } = await import('./psdRigImporter.js?ver=8.1.1');
+      const { importPsdAsRig } = await import('./psdRigImporter.js?ver=8.2.0');
       const res = await importPsdAsRig(file, {
         audioData,
         currentTime,
@@ -6603,7 +7124,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
     async (rigId, { scale = 2, includeMotionRef = true, includeSwapVariants = true, customMemo = '' } = {}) => {
       const rigClip = clips.find((c) => c.id === rigId && c.isRig);
       if (!rigClip) return { ok: false, error: '書き出す親リグが見つかりません' };
-      const { exportRigAsPsd } = await import('./psdRigImporter.js?ver=8.1.1');
+      const { exportRigAsPsd } = await import('./psdRigImporter.js?ver=8.2.0');
       const res = await exportRigAsPsd({
         rigClip,
         clips,
@@ -7295,6 +7816,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         bgConfig,
         exportConfig,
         groupNames,
+        effectSets,
+        fileNameBase,
         assetGroups,
         sceneGroups,
         stills,
@@ -7317,7 +7840,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
     } finally {
       setLoadState({ active: false, progress: 0, fileName: '', step: '', detail: '', startedAt: 0 });
     }
-  }, [audioData, deck, clips, bpm, beatOffset, quantizeEnabled, mutedLanes, soloLanes, lockedLanes, bgConfig, exportConfig, groupNames, assetGroups, sceneGroups]);
+  }, [audioData, deck, clips, bpm, beatOffset, quantizeEnabled, mutedLanes, soloLanes, lockedLanes, bgConfig, exportConfig, groupNames, effectSets, fileNameBase, assetGroups, sceneGroups]);
 
   const handleExportGroupPatch = useCallback(
     async ({ groupIds = [], asZip = true, includeAssets = true, sceneName = '' } = {}) => {
@@ -7329,6 +7852,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         const res = await exportGroupPatchPackage({
           groupIds,
           groupNames,
+          effectSets,
           clips,
           deck,
           audioData,
@@ -7352,7 +7876,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         }
       }
     },
-    [groupNames, clips, deck, audioData]
+    [groupNames, effectSets, clips, deck, audioData]
   );
 
   const handleExportAssetPack = useCallback(
@@ -7425,6 +7949,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         let curDeck = deck;
         let curClips = clips;
         let curGroupNames = groupNames;
+        let curEffectSets = effectSets;
         let totalGroups = 0;
         let totalClips = 0;
         let totalRepAssets = 0;
@@ -7434,7 +7959,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
           const f = list[i];
           const res = await importGroupPatchFile(
             f,
-            { audioData, deck: curDeck, clips: curClips, groupNames: curGroupNames },
+            { audioData, deck: curDeck, clips: curClips, groupNames: curGroupNames, effectSets: curEffectSets, fileNameBase },
             {
               onProgress: ({ progress, step, detail }) => {
                 setLoadState((s) => ({
@@ -7449,6 +7974,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
           curDeck = res.deck;
           curClips = res.clips;
           curGroupNames = res.groupNames || curGroupNames;
+          curEffectSets = res.effectSets || curEffectSets;
           totalGroups += res.updatedGroups || 0;
           totalClips += res.updatedClips || 0;
           totalRepAssets += res.replacedAssets || 0;
@@ -7458,6 +7984,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         setDeck(curDeck);
         setClips(curClips);
         setGroupNames(curGroupNames);
+        setEffectSets(curEffectSets);
         const assetMsg = totalRepAssets + totalAddAssets > 0 ? ` / 素材入替${totalRepAssets}・追加${totalAddAssets}` : '';
         const msg = `分割ロード完了 (${list.length}ファイル): ${totalGroups}グループ (${totalClips}クリップ) 反映${assetMsg}`;
         setProjectNotice({ type: 'success', text: msg });
@@ -7466,7 +7993,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         setLoadState({ active: false, progress: 0, fileName: '', step: '', detail: '', startedAt: 0 });
       }
     },
-    [audioData, deck, clips, groupNames, pushUndoSnapshot]
+    [audioData, deck, clips, groupNames, effectSets, pushUndoSnapshot]
   );
 
   const handleShiftActiveSet = useCallback((deltaSec) => {
@@ -7553,6 +8080,23 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       setProjectNotice({ type: 'success', text: `${targetSet.size} 個の要素の表示優先度を Z:${nextZ} に一括設定しました` });
     }
   }, [activeTargetIds, selectedClipId, currentTime, commitClips]);
+
+  // v8.2.0: 選択中・同じグループの画像クリップのうち、似た色を含むものへ染め設定を広げる
+  const handleSpreadDye = useCallback((dye) => {
+    const fitted = new Map();
+    for (const c of clips) {
+      const a = deckMap[c.assetId];
+      if (!activeTargetIds.includes(c.id) || c.id === selectedClipId) continue;
+      if (c.isRig || c.textStyle || c.shapeStyle || !a?.canvas || a.isVideo) continue;
+      const fit = fitDyeToImage(a.canvas, dye);
+      if (fit) fitted.set(c.id, mergeDye(c.dye, fit));
+    }
+    if (fitted.size > 0) commitClips((prev) => prev.map((c) => (fitted.has(c.id) ? { ...c, dye: fitted.get(c.id) } : c)));
+    setProjectNotice({
+      type: fitted.size > 0 ? 'success' : 'info',
+      text: fitted.size > 0 ? `似た色のパーツ ${fitted.size} 個も同じ色に染めました` : '似た色のパーツは見つかりませんでした',
+    });
+  }, [clips, activeTargetIds, selectedClipId, deckMap, commitClips]);
 
   const handleSetZMode = useCallback((rawMode, { applyToSelection = false } = {}) => {
     const mode = normalizeZMode(rawMode);
@@ -7661,6 +8205,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
           ...patch,
           ...(patch.colorKeys !== undefined ? { colorKeys: normalizeColorKeys(patch.colorKeys) } : {}),
         };
+        if (patch.effectSet === null || patch.effectSet === '') delete next.effectSet;
         if (next.keyframes && next.keyframes.length > 0) {
           const clipSpan = Math.max(0.05, next.endTime - next.startTime);
           const relT = Math.max(0, Math.min(clipSpan, currentTime - next.startTime));
@@ -7952,6 +8497,9 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       showSafeZone: false,
       bgConfig,
       audioLevel: getAudioEnergyAtTime(audioData, currentTime),
+      bpm, // v8.1.6: beatMod 用
+      beatOffset, // v8.1.6: beatMod 用
+      effectSets,
       isExport: true,
     });
     const url = snapCanvas.toDataURL('image/png');
@@ -8220,7 +8768,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
     if (!audioData || pendingExportCheckedRef.current) return;
     pendingExportCheckedRef.current = true;
     let alive = true;
-    import('./exportResume.js?ver=8.1.1')
+    import('./exportResume.js?ver=8.2.0')
       .then((m) => m.getPendingExportInfo())
       .then((info) => {
         if (!alive || !info) return;
@@ -8379,13 +8927,15 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
               },
             }
           : null;
-      const { exportCanvasVideo } = await import('./exporter.js?ver=8.1.1');
+      const { exportCanvasVideo } = await import('./exporter.js?ver=8.2.0');
       const { url, file, engine, elapsedSec, bench } = await exportCanvasVideo({
         benchmark,
         audioCacheBridge,
         audioData,
         clips: Array.isArray(overrideClips) ? overrideClips : clips,
         deckMap: overrideDeckMap || deckMap,
+        // v8.1.10: AI確認用動画に焼き込む状態の印（引き継ぎテキスト先頭の印と同じもの）
+        aiStateMark: aiDebugMode ? makeAiStateMark({ clipsOverride: overrideClips, deckMapOverride: overrideDeckMap }) : null,
         mutedLanes,
         soloLanes,
         soloGroupIds: effSoloGroupIds,
@@ -8418,6 +8968,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         }) : null,
         bpm,
         beatOffset,
+        effectSets,
         introOutroConfig: customIntroOutro,
         vocalTrack: customVocalTrack,
         vocalMixConfig: customVocalMix,
@@ -8516,7 +9067,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
     setExportState({ active: true, progress: 0.01, label: `${effFormat.toUpperCase()} 準備中...`, url: null, file: null, meta: '', format: effFormat, startedAt: performance.now(), elapsedSec: 0, etaSec: null, frames: null });
 
     try {
-      const { exportCanvasAnimatedImage } = await import('./exporter.js?ver=8.1.1');
+      const { exportCanvasAnimatedImage } = await import('./exporter.js?ver=8.2.0');
       const { url, file, engine, elapsedSec, outWidth, outHeight } = await exportCanvasAnimatedImage({
         audioData,
         clips: Array.isArray(overrideClips) ? overrideClips : clips,
@@ -8538,8 +9089,11 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         endTime: rangeEnd,
         aiDebugMode: Boolean(aiDebugMode),
         aiTextOnly: Boolean(exportConfig.aiTextOnly),
+        // v8.1.10: AI確認用アニメ画像にも状態の印
+        aiStateMark: aiDebugMode ? makeAiStateMark({ clipsOverride: overrideClips, deckMapOverride: overrideDeckMap }) : null,
         bpm,
         beatOffset,
+        effectSets,
         introOutroConfig: customIntroOutro,
         signal: abortController.signal,
         onProgress: (p, detail = '', info = null) => {
@@ -8607,6 +9161,9 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       bgConfig,
       exportConfig,
       groupNames,
+      effectSets,
+      fileNameBase,
+      loadedFileName, // v8.1.10
       assetGroups,
       sceneGroups,
       stills,
@@ -8622,6 +9179,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
     clips,
     bpm,
     beatOffset,
+    effectSets,
     quantizeEnabled,
     mutedLanes,
     soloLanes,
@@ -8629,6 +9187,9 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
     bgConfig,
     exportConfig,
     groupNames,
+    effectSets,
+    fileNameBase,
+    loadedFileName,
     assetGroups,
     sceneGroups,
     stills,
@@ -8849,6 +9410,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
     bgConfig,
     exportConfig,
     groupNames,
+    effectSets,
     assetGroups,
     sceneGroups,
     stills, // v6.20.37: stills-only edits must trigger auto-save too
@@ -8857,6 +9419,139 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
     appPrefs.autoSaveEnabled,
     appPrefs.autoSaveDelaySec,
   ]);
+
+  // v8.1.13: 変形でつなぐ組の対応を、手が空いているときに1組ずつ計算しておく
+  // （再生中に初めて来た組をその場で計算すると、1回だけ引っかかるため）。
+  useEffect(() => {
+    if (isPlaying || loadState.active || exportState.active) return undefined;
+    if (!clips.some(clipUsesSwapMorph)) return undefined;
+    let timer = 0;
+    const step = () => {
+      timer = 0;
+      if (prewarmMorphFields(clips, deckMap, 1) > 0) timer = setTimeout(step, 60);
+    };
+    timer = setTimeout(step, 400);
+    return () => clearTimeout(timer);
+  }, [clips, deckMap, isPlaying, loadState.active, exportState.active]);
+
+  // v8.2.0: 染める絵も、手が空いているときに1枚ずつ作っておく
+  useEffect(() => {
+    if (isPlaying || loadState.active || exportState.active) return undefined;
+    if (!clips.some(clipUsesDye)) return undefined;
+    let timer = 0;
+    const step = () => {
+      timer = prewarmDyedImages(clips, deckMap) ? setTimeout(step, 60) : 0;
+    };
+    timer = setTimeout(step, 600);
+    return () => clearTimeout(timer);
+  }, [clips, deckMap, isPlaying, loadState.active, exportState.active]);
+
+  // v8.1.12: iPhone Safari が裏で手放したキャンバスの絵を入れ直す（canvasGuard.js）。
+  // 読み込み直後・再生の開始と停止・アセット管理を開いたとき・アプリへ戻ったときに確かめる。
+  // 正常なら小さな作業キャンバスを1回読むだけで、何も変えない。
+  const canvasGuardRef = useRef({ busy: false, warnedDeck: null, lostNames: [], lostTimer: null });
+  const canvasGuardStateRef = useRef(null);
+  canvasGuardStateRef.current = { deck, loading: loadState.active, exporting: exportState.active, currentTime };
+  playbackVitalsLineRef.current = () => {
+    const lp = livePlayheadRef.current;
+    if (!lp.live) return null;
+    const mib = (bytes) => (bytes / 1048576).toFixed(0);
+    let deckPx = 0;
+    for (const d of deck) if (d?.canvas) deckPx += d.canvas.width * d.canvas.height;
+    const buffers = [audioData?._wholeTrackBuffer, audioData?.audioBuffer, ...(getMainSegments(audioData) || []).map((s) => s?.audioBuffer)];
+    const pcm = [...new Set(buffers.filter(Boolean))].reduce((sum, b) => sum + b.length * b.numberOfChannels * 4, 0);
+    const ds = getDownscaleCacheStats();
+    const tb = getTextBitmapCacheStats();
+    const mo = getMorphCacheStats();
+    const dy = getDyeCacheStats(); // v8.2.0
+    return `[再生] 進行 (位置 ${lp.t.toFixed(1)}s, 素材 ${mib(deckPx * 4)}MiB, 音声 ${mib(pcm)}MiB, 縮小 ${mib((ds.pixels + ds.transientPixels) * 4)}MiB, 文字 ${mib(tb.pixels * 4)}MiB${mo.sourceBytes + mo.outBytes > 0 ? `, 変形 ${mib(mo.sourceBytes + mo.outBytes)}MiB` : ''}${dy.pixels > 0 ? `, 染め ${mib(dy.pixels * 4)}MiB` : ''})`;
+  };
+  const redrawAfterCanvasRestore = () => {
+    clearRendererImageCaches();
+    clearTextCardCache();
+    const lp = livePlayheadRef.current;
+    renderPreviewAtRef.current?.(lp.live ? lp.t : canvasGuardStateRef.current.currentTime);
+  };
+  const checkDeckImages = async (reason) => {
+    const guard = canvasGuardRef.current;
+    const { deck: targetDeck, loading, exporting } = canvasGuardStateRef.current;
+    if (guard.busy || loading || exporting || !targetDeck?.length) return;
+    guard.busy = true;
+    try {
+      const res = await repairBlankDeckImages(targetDeck);
+      const empty = res.transparent.length + res.lost.length;
+      if (res.restored.length > 0) {
+        redrawAfterCanvasRestore();
+        appendInteractionLogLine(`[画像] 中身が消えた絵を入れ直した (${res.restored.length}/${res.images}点, ${reason})`);
+        setProjectNotice({ type: 'info', text: `消えていた絵 ${res.restored.length} 点を入れ直しました` });
+      }
+      // 同じ素材一覧では1回だけ知らせる
+      if (empty > 0 && guard.warnedDeck !== targetDeck) {
+        guard.warnedDeck = targetDeck;
+        appendInteractionLogLine(
+          `[画像] 透明な絵 ${empty}/${res.images}点 (戻せない絵 ${res.lost.length}点, ${reason})`
+        );
+        if (res.lost.length > 0) {
+          setProjectNotice({ type: 'error', text: `絵 ${res.lost.length} 点の中身が消えています` });
+        } else if (empty >= 3 && empty > res.images / 2) {
+          setProjectNotice({ type: 'error', text: `このファイルの絵は ${empty} 点が空です` });
+        }
+      }
+    } catch (err) {
+      console.warn('[VERMILION] deck image check failed:', err);
+    } finally {
+      guard.busy = false;
+    }
+  };
+  const checkDeckImagesRef = useRef(null);
+  checkDeckImagesRef.current = checkDeckImages;
+  useEffect(() => {
+    if (loadState.active) return undefined;
+    const timer = setTimeout(
+      () => void checkDeckImagesRef.current(assetManagerOpen ? 'アセット管理' : isPlaying ? '再生開始' : '読込・停止後'),
+      300
+    );
+    return () => clearTimeout(timer);
+  }, [loadState.active, isPlaying, assetManagerOpen]);
+  useEffect(() => {
+    const onShow = () => {
+      if (document.visibilityState === 'visible') setTimeout(() => void checkDeckImagesRef.current('画面へ戻った'), 300);
+    };
+    document.addEventListener('visibilitychange', onShow);
+    // 保存の途中で直した／直せなかった絵の通知。直せないまま保存された絵は、
+    // 保存が終わってから確認ダイアログで必ず知らせる（通知の1行は読み飛ばされるため）。
+    const guard = canvasGuardRef.current;
+    const announceLost = () => {
+      guard.lostTimer = null;
+      if (canvasGuardStateRef.current.loading) {
+        guard.lostTimer = setTimeout(announceLost, 800);
+        return;
+      }
+      const names = [...new Set(guard.lostNames)];
+      guard.lostNames = [];
+      if (names.length === 0) return;
+      window.alert(
+        `${translateJa('保存したファイルに、中身が消えた絵が入っています。前の保存ファイルは消さずに残してください。')}\n\n${names
+          .slice(0, 8)
+          .join('\n')}${names.length > 8 ? `\n… (${names.length})` : ''}`
+      );
+    };
+    setCanvasGuardEventSink((event) => {
+      if (event.type === 'restored-on-save') {
+        appendInteractionLogLine(`[画像] 保存中に絵を入れ直した: ${event.name}`);
+        redrawAfterCanvasRestore();
+      } else if (event.type === 'lost-on-save') {
+        appendInteractionLogLine(`[画像] 中身が消えたまま保存した絵: ${event.name}`);
+        guard.lostNames.push(event.name);
+        if (!guard.lostTimer) guard.lostTimer = setTimeout(announceLost, 800);
+      }
+    });
+    return () => {
+      document.removeEventListener('visibilitychange', onShow);
+      setCanvasGuardEventSink(null);
+      if (guard.lostTimer) clearTimeout(guard.lostTimer);
+    };
+  }, []);
 
   // Immediate flush when switching apps / backgrounding tab (crucial for iPhone Safari)
   useEffect(() => {
@@ -9029,6 +9724,9 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       applyStageSize(restored.stageSize);
       setExportConfig((prev) => ({ ...prev, ...(restored.exportConfig || {}) }));
       setGroupNames(restored.groupNames || {});
+      setEffectSets(restored.effectSets || {});
+      setFileNameBase(restored.fileNameBase || '');
+      setLoadedFileName(sanitizeLoadedFileName(restored.loadedFileName || '')); // v8.1.10
       setAssetGroups(Array.isArray(restored.assetGroups) ? restored.assetGroups : []);
       setSceneGroups(Array.isArray(restored.sceneGroups) ? restored.sceneGroups : []);
       setStills(Array.isArray(restored.stills) ? restored.stills : []);
@@ -9126,7 +9824,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
       proMixModalOpen ||
       proExportModalOpen ||
       animExportModalState.open ||
-      exportPreviewModalOpen
+      exportPreviewModalOpen ||
+      effectMakerOpen
   );
 
     const currentTransform = selectedClip ? evaluateClipTransform(selectedClip, currentTime) : null;
@@ -9156,6 +9855,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
           <!-- v6.20.33: ファイル入力は常駐バー側に常駐させる（オーバーレイを閉じても選択結果を受け取れるようにするため、従来と同じ理由） -->
           <input ref=${projectFileInputRef} type="file" accept=".zip,.json,.psd,application/zip,application/json" onChange=${handleLoadProjectZip} className="hidden" />
           <input ref=${appendProjectInputRef} type="file" accept=".zip,application/zip" onChange=${handleAppendProjectZipFile} className="hidden" />
+          <input ref=${splitPartsInputRef} type="file" accept=".zip,application/zip" multiple onChange=${handleLoadSplitParts} className="hidden" />
           <input ref=${audioFileInputRef} type="file" accept="audio/*,video/*,.mid,.midi,audio/midi" onChange=${handleMediaUpload} className="hidden" />
           <input ref=${audioAppendInputRef} type="file" accept="audio/*,video/*" onChange=${handleAppendAudioFile} className="hidden" />
           <input ref=${imageFileInputRef} type="file" accept="image/*" multiple onChange=${handleImagesUpload} className="hidden" />
@@ -9275,6 +9975,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
                 <div role="menu" className="absolute left-0 top-full mt-1 z-[100070] w-72 max-h-[70dvh] overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl py-1">
                   ${head('プロジェクト')}
                   ${item('📂', 'プロジェクトを開く', 'プロジェクトZIP / project.json（今の編集内容と置き換わります）', pick(projectFileInputRef))}
+                  ${item('⭐', '公式サンプル', 'バーミリオンハブの公式サンプルを開く（今の編集内容と置き換わります）', open(() => { void openHubSamples(); }))}
+                  ${item('🧩', '分割ZIPをまとめて開く', 'AI共有用の時間分割パートを全部選ぶと、1つのプロジェクトとして開きます（今の編集内容と置き換わります）', pick(splitPartsInputRef))}
                   ${item('🩹', '差分パッチを適用', 'patch.json / パッチZIP / 素材パック / グループパッチ（今の編集に上書き）', pick(projectFileInputRef), needAudio)}
                   ${item('🔗', '続きを連結する…', '別のプロジェクトZIPを今の末尾に連結（リレー共同制作。IDが重なれば相手側を自動で振り直し）', pick(appendProjectInputRef), needAudio)}
                   ${item('🤖', 'AIの修正JSONを貼り付け', 'AIループ画面を開いて、コピーしたJSONを貼り付けて反映', open(() => setAiLoopModalOpen(true)), needAudio)}
@@ -9344,9 +10046,26 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
               const sizeLabel = exportConfig.sizeLimitEnabled
                 ? `目標${exportConfig.targetSizeMb}MB`
                 : `${(Number(exportConfig.bitrate) / 1_000_000).toFixed(1)}Mbps`;
+              // v8.1.8: 保存ファイル名のベースと、実際に付く名前の例。
+              const nowD = new Date();
+              const stampExample = `${nowD.getFullYear()}${String(nowD.getMonth() + 1).padStart(2, '0')}${String(nowD.getDate()).padStart(2, '0')}_${String(nowD.getHours()).padStart(2, '0')}${String(nowD.getMinutes()).padStart(2, '0')}`;
+              const cleanBase = sanitizeFileNameBase(fileNameBase);
+              const saveNameExample = projectSaveFileName(fileNameBase, stampExample, 'zip');
               return html`
                 <div role="menu" className="absolute left-0 top-full mt-1 z-[100070] w-72 max-h-[70dvh] overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl py-1">
                   ${head('プロジェクト')}
+                  <div className="px-2.5 py-1.5 space-y-1">
+                    <label className="block text-[10px] font-bold text-zinc-300">保存ファイル名のベース</label>
+                    <input
+                      type="text"
+                      value=${fileNameBase}
+                      placeholder="例: neko-jelly（空なら従来名）"
+                      onInput=${(ev) => setFileNameBase(ev.target.value)}
+                      onClick=${(ev) => ev.stopPropagation()}
+                      className="w-full px-2 py-1.5 rounded bg-zinc-950 border border-zinc-700 text-[11px] text-zinc-100 placeholder:text-zinc-600"
+                    />
+                    <div className="text-[9px] text-zinc-500 leading-snug">保存名の例: ${saveNameExample}${cleanBase ? `（分割パートは ${cleanBase}_part1of3_0-30s.zip の形）` : '（ベースを設定するとこの名前の先頭が変わります）'}</div>
+                  </div>
                   ${item('💾', 'プロジェクトをZIP保存', '定義JSONと素材・音源をまとめて保存（あとで「読込」で開ける）', run(handleSaveProjectZip), { disabled: noAudio, primary: true })}
                   ${item('🧾', 'project.json だけ保存', '素材・音源なしの軽い定義JSON（AIへの共有・差分確認向け）', run(handleExportProjectJsonOnly), { disabled: noAudio })}
                   ${item('🧩', 'グループごとに分割して保存', 'groups/ にグループ単位のJSONを分けたZIP', run(() => handleSaveModularProjectZip().catch((err) => setProjectNotice({ type: 'error', text: `分割保存エラー: ${err.message}` }))), { disabled: noAudio })}
@@ -9459,6 +10178,36 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
           >
             <span>📚</span>
             <span>${references.length > 0 ? `リファレンス(${references.length})` : 'リファレンス'}</span>
+          </button>
+
+          <button
+            onClick=${() => {
+              if (playbackBlockedRef.current) {
+                appendPlaybackLogLine('[エフェクト制作] 読込中のため開く操作を保留');
+                setProjectNotice({ type: 'info', text: '読み込み中はエフェクト制作を開けません' });
+                return;
+              }
+              stopAudioPlayback();
+              setEffectMakerOpen(true);
+            }}
+            aria-disabled=${playbackBlocked}
+            className=${`px-2 py-1 rounded bg-fuchsia-950/90 hover:bg-fuchsia-900 border border-fuchsia-600/70 text-[11px] font-bold flex items-center gap-1 text-fuchsia-200 ${playbackBlocked ? 'opacity-40' : ''}`}
+            title=${playbackBlocked ? '読み込み中はエフェクト制作を開けません' : '名前付きエフェクトセットを手で作ってプロジェクトに登録する専用画面を開く'}
+          >
+            <${Icons.Wand2} className="w-3.5 h-3.5 text-fuchsia-300" />
+            <span>${Object.keys(effectSets).length > 0 ? `エフェクト制作(${Object.keys(effectSets).length})` : 'エフェクト制作'}</span>
+          </button>
+
+          <button
+            onClick=${() => {
+              stopAudioPlayback();
+              setCompareCanvasOpen(true);
+            }}
+            className="px-2 py-1 rounded bg-sky-950/90 hover:bg-sky-900 border border-sky-600/70 text-[11px] font-bold flex items-center gap-1 text-sky-200"
+            title=${'複数動画を同時再生して画面分割で比較し、比較動画として書き出す専用画面を開く'}
+          >
+            <span>🪟</span>
+            <span>比較キャンバス</span>
           </button>
 
           <!-- v6.18.1: クイック追加ボタンは設定でONにしたものだけ表示（読込メニューからは常に使える） -->
@@ -10198,6 +10947,8 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         selectedClip=${selectedClip}
         selectedClipIds=${activeTargetIds}
         groupNames=${groupNames}
+        effectSets=${effectSets}
+        onUpdateEffectSets=${(next) => handleCommitEffectSets(next, clips)}
         assetGroups=${assetGroups}
         onRenameGroup=${handleRenameGroup}
         onOpenModularModal=${() => setModularModalOpen(true)}
@@ -10213,6 +10964,7 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
         currentZMode=${currentZMode}
         onSetZIndex=${handleSetZIndex}
         onSetZMode=${handleSetZMode}
+        onSpreadDye=${handleSpreadDye}
         onBringToFront=${handleBringToFront}
         onSendToBack=${handleSendToBack}
         onNormalizeAllZIndex=${handleNormalizeAllZIndex}
@@ -10540,6 +11292,18 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
               />
               <span>読み込みログをセッションに記録する（長い読み込み用）</span>
             </label>
+
+            ${loadState.cancellable && html`
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick=${() => loadCancelHandlerRef.current?.()}
+                  className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-semibold"
+                >
+                  中止
+                </button>
+              </div>
+            `}
           </div>
         </div>
       `}
@@ -11101,6 +11865,17 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
           // v7.0.1: 関数型更新も受ける（非同期のファイル追加が
           // 完了時点の最新一覧へ積めるように）。
           setReferences((prev) => (typeof next === 'function' ? next(prev) : next))}
+      />
+      <${EffectSetMakerModal}
+        isOpen=${effectMakerOpen}
+        onClose=${() => setEffectMakerOpen(false)}
+        effectSets=${effectSets}
+        clips=${clips}
+        onCommit=${handleCommitEffectSets}
+      />
+      <${CompareCanvasModal}
+        isOpen=${compareCanvasOpen}
+        onClose=${() => setCompareCanvasOpen(false)}
       />
       <${BenchmarkModal}
         isOpen=${benchmarkOpen}
@@ -11799,6 +12574,167 @@ function VermilionStudio({ isEmbed = false, initialProjectZipUrl = '', initialPr
               >
                 プロジェクトを読み込む
               </button>
+            </div>
+          </div>
+        </div>
+      `}
+
+      ${hubSamplesModal && html`
+        <div className="fixed inset-0 z-[100120] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md max-h-[80vh] bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-5 pt-4 pb-3 flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-600/20 border border-amber-500/40 flex items-center justify-center text-amber-300 shrink-0 text-lg">
+                ⭐
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-bold text-zinc-100">公式サンプル</h3>
+                <p className="text-[11px] text-zinc-500 mt-0.5">
+                  開いたサンプルの編集はこの端末に自動保存されます（ハブへは書き戻されません）
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick=${closeHub}
+                className="px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs"
+              >
+                閉じる
+              </button>
+            </div>
+            <div className="px-5 pb-5 overflow-y-auto">
+              <${SampleSources} refresh=${openHubSamples} />
+              ${hubSamplesModal.status === 'loading' && html`
+                <div className="py-8 text-center text-xs text-zinc-400">ハブからサンプル一覧を取得しています…</div>
+              `}
+              ${hubSamplesModal.status === 'error' && html`
+                <div className="space-y-3">
+                  <div className="bg-rose-950/60 border border-rose-800 rounded-lg px-3 py-2.5">
+                    <div className="text-xs font-bold text-rose-200">サンプル一覧を取得できませんでした</div>
+                    <div className="text-[11px] text-rose-300/80 mt-1 break-all">${hubSamplesModal.message}</div>
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick=${() => { void openHubSamples(); }}
+                      className="px-3.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold"
+                    >
+                      再試行
+                    </button>
+                  </div>
+                </div>
+              `}
+              ${hubSamplesModal.status === 'empty' && html`
+                <div className="py-6 text-center space-y-2">
+                  <div className="text-xs font-bold text-zinc-300">サンプルはまだ登録されていません</div>
+                  <p className="text-[11px] text-zinc-500 leading-relaxed">
+                    ハブの管理画面でプロジェクトに「公式サンプルとして公開」の印を付けると、ここに並びます
+                  </p>
+                </div>
+              `}
+              ${hubSamplesModal.status === 'ready' && html`
+                <div className="space-y-2">
+                  ${hubSamplesModal.samples.map((sample) => html`
+                    <button
+                      type="button"
+                      key=${sample.url}
+                      onClick=${() => handlePickHubSample(sample)}
+                      className="w-full text-left px-3 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 hover:border-amber-600/60 hover:bg-zinc-800/60 flex items-center gap-3"
+                    >
+                      <span className="text-base shrink-0">📦</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-xs font-bold text-zinc-100 truncate">${sample.title}</span>
+                        <span className="block text-[10px] text-zinc-500 font-mono truncate">
+                          ${sample.file}${formatSampleSize(sample.size) ? ` / ${formatSampleSize(sample.size)}` : ''}${formatSampleUpdated(sample.updated) ? ` / ${formatSampleUpdated(sample.updated)}` : ''}
+                        </span>
+                      </span>
+                      <span className="text-[10px] text-amber-300 font-bold shrink-0">開く</span>
+                    </button>
+                  `)}
+                </div>
+              `}
+            </div>
+          </div>
+        </div>
+      `}
+
+      ${splitOpenConfirm && html`
+        <div className="fixed inset-0 z-[100120] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md max-h-[80vh] bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-5 pt-4 pb-3 flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-600/20 border border-amber-500/40 flex items-center justify-center text-amber-300 shrink-0 text-lg">
+                🧩
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-bold text-zinc-100">分割ZIPをまとめて開く</h3>
+                <p className="text-[11px] text-zinc-500 mt-0.5">
+                  ${splitOpenConfirm.plan.projectName}（全${splitOpenConfirm.plan.of}パート中 ${splitOpenConfirm.plan.ordered.length}パート・合計 ${splitOpenConfirm.plan.totalDuration.toFixed(1)}秒）
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick=${() => setSplitOpenConfirm(null)}
+                className="px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs"
+              >
+                閉じる
+              </button>
+            </div>
+            <div className="px-5 pb-5 overflow-y-auto space-y-3">
+              <p className="text-[11px] text-zinc-400 leading-relaxed">
+                選ばれたファイルはそろっていません。このまま開くと、今の編集内容は連結結果と置き換わります。
+              </p>
+              ${splitOpenConfirm.plan.missingRuns.length > 0 && html`
+                <div className="bg-rose-950/60 border border-rose-800 rounded-lg px-3 py-2.5 space-y-1">
+                  <div className="text-xs font-bold text-rose-200">パートが不足しています</div>
+                  ${splitOpenConfirm.plan.missingRuns.map((r) => html`
+                    <div className="text-[11px] text-rose-300/80">
+                      ${r.parts.map((p) => `パート${p}`).join('・')}（元の ${r.start.toFixed(1)}–${r.end.toFixed(1)}秒）がありません。この時間帯は含まれません（連結は詰めて繋がります）
+                    </div>
+                  `)}
+                </div>
+              `}
+              ${splitOpenConfirm.plan.problems.length > 0 && html`
+                <div className="bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2.5 space-y-1">
+                  <div className="text-xs font-bold text-zinc-300">開かないファイル</div>
+                  ${splitOpenConfirm.plan.problems.map((p) => html`
+                    <div className="text-[11px] text-zinc-400 break-all">${p.fileName} — ${p.reason}</div>
+                  `)}
+                </div>
+              `}
+              ${splitOpenConfirm.plan.warnings.length > 0 && html`
+                <div className="bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2.5 space-y-1">
+                  <div className="text-xs font-bold text-zinc-300">注意</div>
+                  ${splitOpenConfirm.plan.warnings.map((w) => html`
+                    <div className="text-[11px] text-zinc-400 break-all">${w.fileName} — ${w.reason}</div>
+                  `)}
+                </div>
+              `}
+              <div className="bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2.5 space-y-1">
+                <div className="text-xs font-bold text-zinc-300">開くパート</div>
+                ${splitOpenConfirm.plan.ordered.map((d) => html`
+                  <div className="text-[11px] text-zinc-400 font-mono break-all">
+                    パート${d.part}: ${d.range.start.toFixed(1)}–${d.range.end.toFixed(1)}秒 — ${d.fileName}
+                  </div>
+                `)}
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick=${() => setSplitOpenConfirm(null)}
+                  className="px-3.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold"
+                >
+                  中止
+                </button>
+                <button
+                  type="button"
+                  onClick=${() => {
+                    const plan = splitOpenConfirm.plan;
+                    setSplitOpenConfirm(null);
+                    void runSplitOpen(plan);
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold"
+                >
+                  ある分だけで開く
+                </button>
+              </div>
             </div>
           </div>
         </div>

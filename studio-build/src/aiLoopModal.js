@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import htm from 'htm';
-import { ExportProgressBox, formatClock as fmtEtaClock } from './exportProgress.js?ver=8.1.1';
-import { Icons } from './icons.js?ver=8.1.1';
-import { computeExportPlan } from './exporter.js?ver=8.1.1';
-import { parseAssetRequest, formatBytesMB } from './projectSplit.js?ver=8.1.1';
+import { ExportProgressBox, formatClock as fmtEtaClock } from './exportProgress.js?ver=8.2.0';
+import { Icons } from './icons.js?ver=8.2.0';
+import { computeExportPlan } from './exporter.js?ver=8.2.0';
+import { parseAssetRequest, formatBytesMB } from './projectSplit.js?ver=8.2.0';
 
 const html = htm.bind(React.createElement);
 

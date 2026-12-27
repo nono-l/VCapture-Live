@@ -97,7 +97,7 @@ final class Publisher implements Closeable {
         void configure(int w,int h,double fps,byte[] avc,int rate)throws IOException;
         void sample(boolean video,boolean key,long ms,int offset,byte[] data)throws IOException;
     }
-    Tap tap;
+    Tap tap,mirror;
     void rehearse(){rehearsal=true;}
     private volatile Socket socket;
     private volatile boolean closed,finishing;
@@ -425,6 +425,7 @@ final class Publisher implements Closeable {
     void setEncodingRates(int video,int audio){videoKbps=video;audioKbps=audio;uplink.setup(video,audio);}
     void headers(int w,int h,double fps,byte[] avc,byte[] aac,int rate,int channels,long time)throws IOException{
         if(rehearsal && tap!=null)tap.configure(w,h,fps,avc,rate);
+        if(mirror!=null)try{mirror.configure(w,h,fps,avc,rate);}catch(IOException | RuntimeException e){mirror=null;}
         Trace.step(rehearsal?"映像・音声ヘッダー生成":"RTMP 映像・音声ヘッダー送信");
         Map<String,Object> info=new LinkedHashMap<>();
         info.put("width",w);info.put("height",h);info.put("framerate",fps);info.put("videocodecid",7);
@@ -490,6 +491,7 @@ final class Publisher implements Closeable {
         System.arraycopy(data,0,packet,n,data.length);
         send(video?6:4,video?9:8,streamId,ms,packet);
         if(config)return;
+        if(mirror!=null)try{mirror.sample(video,sync,ms,offset,data);}catch(IOException | RuntimeException e){mirror=null;}
         if(video)videoMs=ms;else audioMs=ms;
         long count=video?++frames:++sounds;
         if(count<=2)Trace.note((count==1?"初回 ":"2回目 ")+(video?"H.264":"AAC")+

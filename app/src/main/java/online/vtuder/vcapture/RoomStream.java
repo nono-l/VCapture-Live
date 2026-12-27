@@ -51,7 +51,7 @@ final class RoomStream extends Thread {
             c.setConnectTimeout(6500);c.setReadTimeout(7500);
             c.setRequestProperty("Accept","application/json");
             c.setRequestProperty("Accept-Language","ja-JP,ja;q=0.9");
-            c.setRequestProperty("User-Agent","VCaptureLive/0.8.6 (Android)");
+            c.setRequestProperty("User-Agent","VCaptureLive/0.8.15 (Android)");
             String auth=ShowroomPolicy.forRequest(session,c.getURL().toString());
             if(!auth.isEmpty())c.setRequestProperty("Cookie",auth);
             int code=c.getResponseCode();if(code!=200)throw new Status(code);
@@ -82,12 +82,37 @@ final class RoomStream extends Thread {
         if(key.isEmpty() && !info.has("live_status") && !info.has("bcsvr_key"))throw new IOException();
         return key;
     }
+    // Only accept MSG for our subscription. Neither headers nor channel keys enter the monitor.
+    private static String payload(String text,String key){
+        if(!text.startsWith("MSG") || text.length()<5 || !Character.isWhitespace(text.charAt(3)))return null;
+        int i=3;
+        while(i<text.length() && Character.isWhitespace(text.charAt(i)))i++;
+        if(!text.startsWith(key,i))return null;
+        i+=key.length();
+        if(i>=text.length() || (!Character.isWhitespace(text.charAt(i)) && text.charAt(i)!='{'))return null;
+        while(i<text.length() && Character.isWhitespace(text.charAt(i)))i++;
+        return text.substring(i);
+    }
     static JSONObject event(String text,String key)throws JSONException{
-        int start=text.indexOf('{');
-        if(start<0 || start>300)return null;
-        String[] head=text.substring(0,start).trim().split("\\s+");
-        if(head.length!=2 || !head[0].equals("MSG") || !head[1].equals(key))return null;
-        return new JSONObject(text.substring(start));
+        String raw=payload(text,key);
+        return raw==null?null:new JSONObject(raw);
+    }
+    boolean message(String line,String key){
+        String raw=payload(line,key);
+        if(raw==null){unknown++;return true;}
+        JSONObject data;
+        try{data=new JSONObject(raw);}
+        catch(JSONException | RuntimeException | StackOverflowError e){
+            malformed++;inbox.observe(this,raw,null);return true;
+        }
+        if(!inbox.observe(this,raw,data))return false;
+        retries=0;messages++;recordType(data);
+        if("101".equals(data.optString("t"))){status("ルーム配信終了");return false;}
+        RoomInbox.Entry value=catalog.decode(data);
+        if(value!=null)inbox.receive(this,value);
+        else unknown++;
+        if(messages==1 || messages%30==0)status("受信中");
+        return true;
     }
     private void status(String text){inbox.state(this,text);}
     private void retry(int seconds,String label)throws InterruptedException{
@@ -110,15 +135,7 @@ final class RoomStream extends Thread {
                 String line=s.next();
                 if(line.startsWith("ACK")){status(messages==0?"接続済・受信待ち":"受信中");continue;}
                 if(line.startsWith("ERR"))throw new ProtocolException();
-                JSONObject data;
-                try{data=event(line,key);}catch(JSONException e){malformed++;continue;}
-                if(data==null){unknown++;continue;}
-                retries=0;messages++;recordType(data);
-                if("101".equals(data.optString("t"))){status("ルーム配信終了");return;}
-                RoomInbox.Entry value=catalog.decode(data);
-                if(value!=null)inbox.receive(this,value);
-                else unknown++;
-                if(messages==1 || messages%30==0)status("受信中");
+                if(!message(line,key))return;
             }
         }finally{socket=null;}
     }
@@ -157,5 +174,6 @@ final class RoomStream extends Thread {
             }
         }
     }
+    String giftInfo(){return catalog.source();}
     String info(){return (session==null?"":"公式連携・"+owner+"　")+"ルーム "+(id==0?"確認中":Long.toString(id))+"　WS "+messages+" 件　その他 "+unknown+"　形式不明 "+malformed+"　ギフト一覧 "+catalog.size()+" 件"+(types.isEmpty()?"":"　種類 "+types);}
 }

@@ -30,6 +30,11 @@ final class SwitchDesk {
     private AudioDesk capture;
     private VirtualDisplay display;
     private StudioFeed studio;
+    private Receiver receiver;
+    private MirrorSession mirror;
+    MirrorSession privatePreview(){
+        return mirror!=null && mirror.error==null && !mirror.approved && route.current()==loaded ? mirror:null;
+    }
     StudioFeed activeStudio(){return studio;}
     private long since;
     private boolean failedAudio;
@@ -44,7 +49,7 @@ final class SwitchDesk {
         Trace.note("切替要求  "+name(kind));
     }
     static String name(int kind){
-        return kind==VIDEO?"動画":kind==SCREEN?"画面共有":kind==STUDIO?"STUDIO":"待機";
+        return kind==VIDEO?"動画":kind==SCREEN?"画面共有":kind==STUDIO?"STUDIO":kind==IPHONE?"iPhone":"待機";
     }
     String status(){
         int next=route.current().kind;
@@ -58,6 +63,8 @@ final class SwitchDesk {
         }
     }
     private void releaseInputs(){
+        if(mirror!=null){mirror.stop("受信終了");mirror=null;}
+        if(receiver!=null){receiver.close();receiver=null;}
         if(movie!=null){movie.close();movie=null;}
         if(studio!=null){studio.close();studio=null;}
         if(capture!=null){try{capture.close();}catch(Exception ignored){}capture=null;}
@@ -70,6 +77,11 @@ final class SwitchDesk {
         if(p.kind==VIDEO){
             gl.resetInput(job.width,job.height);
             movie=new VideoSource(job.app,(Uri)p.input,gl.input,job.program);
+        }else if(p.kind==IPHONE){
+            mirror=(MirrorSession)p.input;
+            gl.resetInput(mirror.width,mirror.height);
+            receiver=new Receiver(job.app,gl.input,mirror);
+            receiver.start();
         }else if(p.kind==STUDIO){
             studio=(StudioFeed)p.input;studio.start();
         }else if(p.kind==SCREEN){
@@ -92,6 +104,10 @@ final class SwitchDesk {
         try{
             if(loaded!=p)load(gl,p);
             if(p.kind==HOLD){gl.hold(card);return;}
+            if(p.kind==IPHONE){
+                renderPhone(gl,p);
+                return;
+            }
             boolean arrived=false;
             if(p.kind==STUDIO){
                 Bitmap b=studio.next();
@@ -117,11 +133,28 @@ final class SwitchDesk {
             drop(name(p.kind)+"を開けず待機に戻りました");releaseInputs();gl.hold(card);
         }
     }
+    private void renderPhone(StudioGL gl,Pick<Object> p){
+        MirrorSession m=mirror;
+        if(!m.approved && SystemClock.elapsedRealtime()-since>180000)m.stop("iPhone の接続待ちが終了しました");
+        if(m.error!=null){
+            drop(m.error);releaseInputs();gl.hold(card);return;
+        }
+        MirrorSession.Size size=m.size;
+        boolean changed=size!=null && gl.latchExternal();
+        if(changed)m.latched=true;
+        // A still screen may not have a second frame after the user confirms.
+        if(size!=null && m.latched && m.approved && m.error==null && route.current()==p){
+            if(!route.active(p) && route.take(p))Trace.note("切替完了  iPhone");
+            if(route.active(p)){gl.showExternal(size.w,size.h,changed);m.audio.start();return;}
+        }
+        gl.hold(card);
+    }
     void read(short[] out,int n){
         Arrays.fill(out,0,n,(short)0);
         boolean hold=!route.active(loaded);
         if(!hold && !failedAudio){
-            if(movie!=null)movie.read(out,n);
+            if(mirror!=null && mirror.approved && mirror.error==null)mirror.audio.read(out,n,System.nanoTime());
+            else if(movie!=null)movie.read(out,n);
             else if(studio!=null && job.program)studio.read(out,n);
             else if(capture!=null)try{capture.screenPcm(out,n);}catch(Exception e){silent();Arrays.fill(out,(short)0);}
         }

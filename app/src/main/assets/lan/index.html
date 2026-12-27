@@ -9,10 +9,25 @@ section{margin:12px 0;font-size:14px}button{background:#80ecd1;border:none;color
 article{background:#161e2d;border-radius:15px;margin-top:10px;padding:14px 16px}h2{font-size:13px;color:#8ae9d6;letter-spacing:.06em;margin:0 0 5px}
 output{white-space:pre-line;display:block;font-variant-numeric:tabular-nums}p,details{font-size:13px;color:#b6c2d5;line-height:1.65;margin:8px 0 0}
 details{padding:10px}summary{cursor:pointer;color:#fff}#msg{color:#ffe2a8}
+#actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+#actions button{flex:1;font-size:14px;min-height:44px}
+#choose,#stop{background:#26374c;color:#edf7ff}#stop{color:#ffd5b3}
+#fileName,#transfer{font-size:14px;overflow-wrap:anywhere}#fileName{margin-top:8px}
+#transfer{color:#8decd4}#progress{width:100%;accent-color:#80ecd1;margin-top:10px}
+[hidden]{display:none!important}#uploadBox h2{font-size:16px;letter-spacing:0;color:#f4f8ff}
 </style>
 <header>V Capture Live <span>Wi-Fi テスト</span></header>
 <video controls playsinline preload="none"></video>
-<section><div id="msg">テスト映像を準備中…</div><button disabled>再生する</button></section>
+<section><div id="msg">テスト映像を準備中…</div><button id="watch" disabled>再生する</button></section>
+<article id="uploadBox">
+<h2>配信スマホにファイルを送る</h2>
+<p>1回1ファイル、最大1 GiB。配信側が許可すると「ダウンロード / VCapture」に保存されます。HTTP通信は暗号化されません。信頼できるWi-Fiでお使いください。</p>
+<input type="file" id="file" hidden>
+<div id="fileName" dir="auto"></div>
+<div id="actions"><button id="choose">ファイルを選ぶ</button><button id="send" disabled>送信を依頼</button><button id="stop" hidden>中止する</button></div>
+<progress id="progress" max="100" value="0" hidden></progress>
+<output id="transfer" role="status" aria-live="polite"></output>
+</article>
 <article><h2>配信スマホ　／　生成のペース</h2><output id="stats">計測中</output>
 <p>入力更新は新しく届いた絵の数です。静止画や低 fps の素材でも少なくなります。AAC は音声データの生成量で、音量は再生して確認してください。</p></article>
 <article><h2>このスマホ　／　再生状況</h2><output id="play">再生開始後に計測します</output>
@@ -22,7 +37,7 @@ details{padding:10px}summary{cursor:pointer;color:#fff}#msg{color:#ffe2a8}
 <p>判定は配信側の現在値です。再生待ちは初回とシーク中を除く目安です。インターネットの上り速度や配信サイトとの接続はテストしません。</p></details>
 <script src="hls.js"></script>
 <script>
-const $=q=>document.querySelector(q),v=$('video'),btn=$('button'),msg=$('#msg');
+const $=q=>document.querySelector(q),v=$('video'),btn=$('#watch'),msg=$('#msg');
 let h,started=false,waiting=false,stalls=0,connected=false,active=false,failed=false;
 function error(){
  if(!active)return;
@@ -61,4 +76,83 @@ setInterval(()=>{
  let seconds=0;for(let i=0;i<v.buffered.length;i++)if(v.buffered.start(i)<=v.currentTime+.05)seconds=Math.max(seconds,v.buffered.end(i)-v.currentTime);
  $('#play').textContent='再生待ち '+stalls+' 回　受信済み '+seconds.toFixed(1)+' 秒分';
 },400);poll();
+</script>
+<script>
+(()=>{
+const file=$('#file'),choose=$('#choose'),send=$('#send'),stop=$('#stop'),bar=$('#progress'),note=$('#transfer');
+let busy=false,job=null;
+const valid=f=>f&&f.size>0&&f.size<=1073741824;
+function controls(on){
+ busy=on;choose.hidden=send.hidden=on;stop.hidden=!on;
+ send.disabled=on||!valid(file.files[0]);stop.disabled=false;
+}
+choose.onclick=()=>file.click();
+file.onchange=()=>{
+ const f=file.files[0];bar.hidden=true;
+ $('#fileName').textContent=f?f.name+'  ·  '+f.size.toLocaleString('ja-JP')+' バイト':'';
+ note.textContent=f&&!valid(f)?'空でない1 GiB以下のファイルを選んでください。':'';
+ controls(false);
+};
+const messages={busy:'別のファイルを受信中です。少し待ってください。',cancelled:'受信が断られたか、中止されました。',expired:'受信待ちの時間が切れました。もう一度依頼してください。',failed:'保存できませんでした。配信側の空き容量と接続を確認してください。',invalid:'ファイル名を短くし、記号を減らしてお試しください。',large:'上限は1 GiBです。'};
+async function api(op,j,extra={}){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),6000);
+ try{
+  const r=await fetch('files/'+op,{method:'POST',headers:{'X-VCapture':'1','X-Transfer':j.key,...extra},signal:controller.signal});
+  const text=await r.text();if(!r.ok)throw Error(text);return text;
+ }finally{clearTimeout(timer)}
+}
+function transmit(j,f){
+ return new Promise((resolve,reject)=>{
+  const x=j.xhr=new XMLHttpRequest();x.open('POST','files/send');x.timeout=1800000;
+  x.setRequestHeader('X-VCapture','1');x.setRequestHeader('X-Transfer',j.key);
+  x.setRequestHeader('Content-Type','application/octet-stream');
+  bar.value=0;bar.hidden=false;note.textContent='送信中… この画面を開いたままにしてください。';
+  x.upload.onprogress=e=>{
+   if(j.cancel)return;
+   bar.value=Math.min(100,Math.floor(e.loaded*100/f.size));
+   note.textContent=bar.value===100?'配信スマホに保存中…':'送信中 '+bar.value+'%';
+  };
+  x.onload=()=>x.status===200&&x.responseText==='done'?resolve():reject(Error(x.responseText));
+  x.onabort=x.onerror=x.ontimeout=()=>reject(Error('connection'));x.send(f);
+ });
+}
+stop.onclick=()=>{
+ if(!job)return;
+ job.cancel=true;stop.disabled=true;note.textContent='中止しています…';
+ if(job.xhr)job.xhr.abort();
+};
+send.onclick=async()=>{
+ const f=file.files[0];if(!valid(f)||busy)return;
+ const j=job={key:'',cancel:false};controls(true);bar.hidden=true;
+ note.textContent='受信を依頼しています…';
+ let saved=false;
+ try{
+  j.key=await api('offer',j,{'X-File-Name':encodeURIComponent(f.name),'X-File-Size':String(f.size)});
+  note.textContent='配信スマホのQR画面で「受け取る」を押してください（90秒以内）。';
+  while(!j.cancel){
+   const phase=await api('check',j);
+   if(j.cancel)break;
+   if(phase==='ready'){await transmit(j,f);saved=true;break}
+   if(phase!=='waiting')throw Error(phase);
+   await new Promise(r=>setTimeout(r,800));
+  }
+ }catch(e){
+  note.textContent=messages[e.message]||'接続が切れました。配信スマホで受信状況を確認してください。';
+ }finally{
+  if(!saved&&j.key){
+   try{
+    const phase=await api('cancel',j);
+    if(phase==='done')saved=true;
+    else if(phase==='saving')note.textContent='保存処理中です。配信スマホで確認してください。';
+    else if(j.cancel)note.textContent='送信を中止しました。';
+   }catch(e){if(j.cancel)note.textContent='中止を要求しました。配信スマホで確認してください。'}
+  }else if(j.cancel&&!saved)note.textContent='送信を中止しました。';
+  if(saved){
+   note.textContent='保存完了　ダウンロード / VCapture';
+   file.value='';$('#fileName').textContent='';
+  }
+  bar.hidden=true;job=null;controls(false);
+ }
+};
+})();
 </script></html>

@@ -13,10 +13,6 @@ import static android.opengl.EGL14.*;
 
 /** One render thread. Draw the caption into a premultiplied texture only when its text changes. */
 final class StudioGL implements Closeable {
-    static final class Caption {
-        final String text;final boolean top,large;
-        Caption(String s,boolean t,boolean l){text=s.trim();top=t;large=l;}
-    }
     private EGLDisplay d;
     private EGLContext ctx;
     private EGLConfig config;
@@ -25,22 +21,24 @@ final class StudioGL implements Closeable {
     private final int w,h;
     private int stage;
     private int image,overlay,external,regular,stripHeight,stripY;
-    private Caption shown;
+    private RemoteTools.Title shown;
     private int chatTexture,chatHeight,chatY;
     private RoomInbox.Display printed;
+    private Bitmap printedGift;
     private long refreshed;
     private void refreshChat(Broadcast job,boolean titleChanged){
         long ms=System.nanoTime()/1000000L;
         RoomInbox.Display next=job.inbox.visible(ms);
-        if(next==printed && !titleChanged)return;
+        Bitmap art=next.gift==null?null:job.gifts.lookup(next.gift.image);
+        if(next==printed && art==printedGift && !titleChanged)return;
         if(!titleChanged && printed!=null && (next.gift!=null || next.comment!=null) &&
             (next.gift==null)==(printed.gift==null) && (next.comment==null)==(printed.comment==null) &&
             ms-refreshed<200)return;
-        printed=next;refreshed=ms;chatHeight=0;
+        printed=next;printedGift=art;refreshed=ms;chatHeight=0;
         if(next.gift==null && next.comment==null)return;
         Bitmap bitmap=null;
         try{
-            bitmap=RoomCard.paint(next,w,h);
+            bitmap=RoomCard.paint(next,w,h,art);
             if(bitmap==null)return;
             if(chatTexture==0)chatTexture=create(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D,chatTexture);
@@ -54,7 +52,7 @@ final class StudioGL implements Closeable {
     }
     private SurfaceTexture texture;
     Surface input;
-    private final AtomicBoolean fresh=new AtomicBoolean();
+    private AtomicBoolean fresh=new AtomicBoolean();
     private boolean seen;
     private final float[] transform=new float[16],flip=new float[16];
     private final FloatBuffer quad=ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer();
@@ -88,10 +86,10 @@ final class StudioGL implements Closeable {
         if(input!=null)input.release();
         if(texture!=null)texture.release();
         if(image!=0)glDeleteTextures(1,new int[]{image},0);
-        fresh.set(false);
+        AtomicBoolean signal=new AtomicBoolean();fresh=signal;
         image=create(GLES11Ext.GL_TEXTURE_EXTERNAL_OES);
         texture=new SurfaceTexture(image);texture.setDefaultBufferSize(width,height);
-        texture.setOnFrameAvailableListener(t->{if(t==texture)fresh.set(true);},new Handler(Looper.getMainLooper()));
+        texture.setOnFrameAvailableListener(t->signal.set(true),new Handler(Looper.getMainLooper()));
         input=new Surface(texture);
     }
     private EGLSurface window(Surface s){return eglCreateWindowSurface(d,config,s,new int[]{EGL_NONE},0);}
@@ -113,7 +111,7 @@ final class StudioGL implements Closeable {
         glAttachShader(p,vs);glAttachShader(p,fs);glBindAttribLocation(p,0,"a");glLinkProgram(p);
         glDeleteShader(vs);glDeleteShader(fs);int[] v=new int[1];glGetProgramiv(p,GL_LINK_STATUS,v,0);verify("glLinkProgram",v[0]!=0);return p;
     }
-    private void caption(Caption c){
+    private void caption(RemoteTools.Title c){
         shown=c;stripHeight=0;
         if(c==null || c.text.isEmpty())return;
         int unit=Math.min(w,h);int pad=Math.max(8,unit/40);
@@ -169,10 +167,25 @@ final class StudioGL implements Closeable {
         if(card!=label){put(StandbyCard.render(w,h,label));card=label;}
     }
     boolean externalFrame(int width,int height){
+        if(!latchExternal())return false;
+        showExternal(width,height,true);return true;
+    }
+    boolean latchExternal(){
         if(!fresh.getAndSet(false))return false;
-        revision++;texture.updateTexImage();texture.getTransformMatrix(transform);
+        texture.updateTexImage();texture.getTransformMatrix(transform);return true;
+    }
+    void showExternal(int width,int height,boolean updated){
+        if(updated || useStage)revision++;
         content=Encoding.contain(width,height,w,h);
-        seen=true;useStage=false;card=-1;return true;
+        seen=true;useStage=false;card=-1;
+    }
+    private void drawPrivate(MirrorSession m,int width,int height){
+        glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
+        MirrorSession.Size size=m.size;
+        if(!m.latched || size==null)return;
+        int[] rect=Encoding.contain(size.w,size.h,width,height);
+        glViewport(rect[0],rect[1],rect[2],rect[3]);
+        layer(external,GLES11Ext.GL_TEXTURE_EXTERNAL_OES,image,transform);
     }
     void render(Broadcast job,long ns)throws IOException{
         int before=revision;
@@ -183,7 +196,7 @@ final class StudioGL implements Closeable {
             if(frame!=null)put(frame);
         }
         if(job.lan!=null){
-            int kind=job.desk!=null?job.desk.route.live():job.mode==Broadcast.FILE?1:job.mode==Broadcast.SCREEN?2:job.mode==Broadcast.USB?4:3;
+            int kind=job.desk!=null?job.desk.route.live():job.mode==Broadcast.FILE?1:job.mode==Broadcast.SCREEN?2:job.mode==Broadcast.USB?5:3;
             long now=LanStats.now();
             job.lan.stats.input(kind,job.desk==null?null:job.desk.route.current(),kind!=0 && before!=revision,now);
             if(kind==3 && now>=detailsAt){
@@ -193,12 +206,16 @@ final class StudioGL implements Closeable {
             }
         }
         if(!seen)return;
-        boolean changed=shown!=job.caption;
-        if(changed)caption(job.caption);
+        RemoteTools.Title title=job.tools.title;
+        boolean changed=shown!=title;
+        if(changed)caption(title);
         refreshChat(job,changed);
         draw(w,h);EGLExt.eglPresentationTimeANDROID(d,output,ns);verify("eglSwapBuffers",eglSwapBuffers(d,output));
         if(job.desk!=null)job.desk.submitted();
-        Surface next=job.preview;
+        // The encoder already received its program frame. Only draw unapproved input
+        // on the dedicated local dialog surface, never on the normal monitor.
+        MirrorSession local=job.desk==null?null:job.desk.privatePreview();
+        Surface next=local==null?job.preview:local.preview;
         if(next!=view){
             if(monitor!=null && monitor!=EGL_NO_SURFACE)eglDestroySurface(d,monitor);
             monitor=null;view=next;
@@ -206,7 +223,10 @@ final class StudioGL implements Closeable {
         }
         if(monitor!=null && monitor!=EGL_NO_SURFACE && view.isValid() && eglMakeCurrent(d,monitor,monitor,ctx)){
             int[] dim=new int[2];eglQuerySurface(d,monitor,EGL_WIDTH,dim,0);eglQuerySurface(d,monitor,EGL_HEIGHT,dim,1);
-            draw(dim[0],dim[1]);eglSwapBuffers(d,monitor);verify("eglMakeCurrent",eglMakeCurrent(d,output,output,ctx));
+            if(local==null)draw(dim[0],dim[1]);
+            else drawPrivate(local,dim[0],dim[1]);
+            if(eglSwapBuffers(d,monitor) && local!=null)local.previewed(view);
+            verify("eglMakeCurrent",eglMakeCurrent(d,output,output,ctx));
         }
     }
     public void close(){

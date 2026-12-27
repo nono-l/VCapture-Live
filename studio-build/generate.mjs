@@ -28,7 +28,7 @@ const hooks=[
   ['startSegmentedMainAt, startWholeMainAt, startMainSmartAt]);\n\n  // Immediately start or jump playback',
    'startSegmentedMainAt, startWholeMainAt, startMainSmartAt]);\n  window.vcPlay = () => { if (!isPlaying) void togglePlay(); };\n\n  // Immediately start or jump playback',1],
   ['.connect(actx.destination)', '.connect(window.vcBus(actx))',-1],
-  ['audioCtxRef.current = new (window.AudioContext || window.webkitAudioContext)();','audioCtxRef.current = new AudioContext({sampleRate:48000});',-1],
+  ['new (window.AudioContext || window.webkitAudioContext)();','new AudioContext({sampleRate:48000});',-1],
 ];
 const result=await build({
   entryPoints:['src/app.js','src/exportRenderWorker.js'],outdir,bundle:true,format:'esm',target:'chrome100',
@@ -47,9 +47,9 @@ const result=await build({
 });
 for(const f of ['index.html','capture.js','vcTap.js']) fs.copyFileSync(f,outdir+'/'+f);
 execFileSync('node_modules/.bin/tailwindcss',['-i','style.css','-o',outdir+'/editor.css','--content','./src/*.js,./index.html','--minify'],{stdio:'inherit'});
-const deps=new Set(Object.keys(result.metafile.inputs).filter(k=>k.startsWith('node_modules/')).map(k=>k.split('/')[1]));
+const deps=new Set(Object.keys(result.metafile.inputs).filter(k=>k.startsWith('node_modules/')).map(k=>k.split('/').slice(1,k.startsWith('node_modules/@')?3:2).join('/')));
 deps.add('tailwindcss');
-let notice='VERMILION STUDIO v8.1.1 (GPL-2.0-or-later)\nAndroid integration in V Capture Live 0.5.1. Canvas identification, preview pacing, playback repeat and Web Audio output adapted for live preview.\n'+fs.readFileSync('src/vendor/LICENSE-lamejs.txt','utf8');
+let notice='VERMILION STUDIO v8.2.0 (GPL-2.0-or-later)\nAndroid integration in V Capture Live 0.8.15. Canvas identification, preview pacing, playback repeat and Web Audio output adapted for live preview.\n'+fs.readFileSync('src/vendor/LICENSE-lamejs.txt','utf8');
 for(const d of deps){
   const dir='node_modules/'+d+'/';
   const pkg=JSON.parse(fs.readFileSync(dir+'package.json','utf8'));
@@ -67,6 +67,7 @@ const bridges={
  'jszip':"export {default} from 'jszip';",
  'ag-psd':"export * from 'ag-psd';",
  'mp4-muxer':"export * from 'mp4-muxer';",
+ 'mediabunny':"export * from 'mediabunny';",
  'webm-muxer':"export * from 'webm-muxer';"
 };
 const scratch='runtime-src';
